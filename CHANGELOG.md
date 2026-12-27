@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+---
+
+## [2.8.6] — 2026-12-28
+
 ### Fixed
 
 - Windows Viewer and Comparator: fix crashes when closing the main window and when Viewer recreates or releases its drawing buffer after resizing.
@@ -583,7 +587,8 @@ Native display checks passed at 100–175%; 200% layout/font calculations passed
 
 ---
 
-[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.5...HEAD
+[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.6...HEAD
+[2.8.6]: https://github.com/chammoru/Q1View/compare/v2.8.5...v2.8.6
 [2.8.5]: https://github.com/chammoru/Q1View/compare/v2.8.4...v2.8.5
 [2.8.4]: https://github.com/chammoru/Q1View/compare/v2.8.3...v2.8.4
 [2.8.3]: https://github.com/chammoru/Q1View/compare/v2.8.2...v2.8.3
