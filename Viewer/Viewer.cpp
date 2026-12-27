@@ -108,7 +108,7 @@ BOOL CViewerApp::InitInstance()
 	}
 	extern int RunGalleryIntegrationTests();
 	mTestExitCode = RunGalleryIntegrationTests();
-	m_pMainWnd->SendMessage(WM_CLOSE);
+	if (m_pMainWnd) m_pMainWnd->SendMessage(WM_CLOSE);
 	return FALSE;
 #endif
 	return TRUE;

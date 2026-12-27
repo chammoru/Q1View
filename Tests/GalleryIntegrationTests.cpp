@@ -1687,7 +1687,33 @@ struct GalleryIntegrationTests {
         Require(q1::imreadW(noExtension).cols == 8, "decode extensionless AVIF via libheif");
 #endif
     }
+    void CloseTest(const wchar_t* mode) {
+        auto frame = static_cast<CMainFrame*>(AfxGetMainWnd());
+        HWND window = frame->GetSafeHwnd();
+        auto view = static_cast<CViewerView*>(frame->GetActiveView());
+        {
+            CClientDC dc(view);
+            for (int width : {320, 640}) {
+                view->mWClient = width;
+                view->mHClient = 240;
+                Require(view->EnsureBackBuffer(&dc) && view->mBackW == width &&
+                    ::GetCurrentObject(view->mBackDC.GetSafeHdc(), OBJ_BITMAP) == view->mBackBitmap.GetSafeHandle(),
+                    "back buffer selected at requested size");
+                CGdiObject::DeleteTempMap();
+            }
+        }
+        if (!wcscmp(mode, L"WM_CLOSE")) ::SendMessage(window, WM_CLOSE, 0, 0);
+        else if (!wcscmp(mode, L"SC_CLOSE")) ::SendMessage(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+        else if (!wcscmp(mode, L"ID_APP_EXIT")) ::SendMessage(window, WM_COMMAND, ID_APP_EXIT, 0);
+        else throw std::runtime_error("unknown close test");
+        Require(!::IsWindow(window) && !CWnd::FromHandlePermanent(window) && !AfxGetApp()->m_pMainWnd,
+            "close destroys frame and clears MFC references");
+    }
+
     void Run() {
+        wchar_t closeMode[32] = {};
+        if (GetEnvironmentVariableW(L"Q1VIEW_CLOSE_TEST", closeMode, _countof(closeMode)))
+            return CloseTest(closeMode);
         ImageProbeTests();
         if (GetEnvironmentVariableW(L"Q1VIEW_PROBE_ONLY", nullptr, 0)) return;
         auto frame = static_cast<CMainFrame*>(AfxGetMainWnd());

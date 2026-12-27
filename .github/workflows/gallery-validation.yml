@@ -99,6 +99,17 @@ jobs:
         run: |
           msbuild Viewer/Viewer.sln /m /restore /p:Configuration=Release /p:Platform=x64 /p:Q1ViewGalleryTests=true
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Viewer close paths after back buffer recreation
+        timeout-minutes: 2
+        run: |
+          foreach ($mode in 'WM_CLOSE','SC_CLOSE','ID_APP_EXIT') {
+            $env:Q1VIEW_CLOSE_TEST = $mode
+            $env:Q1VIEW_GALLERY_TEST_REPORT = "$env:TEMP/viewer-$mode-$PID.txt"
+            $test = Start-Process ./Viewer/x64/Release/Viewer.exe -PassThru -WindowStyle Hidden
+            if (-not $test.WaitForExit(30000)) { throw "$mode timed out" }
+            Get-Content $env:Q1VIEW_GALLERY_TEST_REPORT
+            if ($test.ExitCode -ne 0) { throw "$mode failed ($($test.ExitCode))" }
+          }
       - name: Default Viewer geometry integration tests
         timeout-minutes: 1
         run: |
