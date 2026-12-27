@@ -5,6 +5,8 @@
 #include "ComparatorPane.h"
 
 #include <algorithm>
+#include "../Viewer/BrowserDirectoryWin.h"
+#pragma comment(lib, "shlwapi.lib")
 
 using namespace cv;
 
@@ -48,21 +50,11 @@ static bool GetImageResolution(const CString& pathName, int* w, int* h)
 	return true;
 }
 
-static bool ContainsPath(const std::vector<CString>& paths, const CString& path)
+ImageSequence MatFrmSrc::DiscoverSequence(const CString& filePath, int srcW, int srcH,
+	const std::shared_ptr<std::atomic_bool>& cancelled)
 {
-	for (const auto& candidate : paths) {
-		if (candidate.CompareNoCase(path) == 0)
-			return true;
-	}
-
-	return false;
-}
-
-static void BuildImageSequenceList(const CString& filePath, int srcW, int srcH,
-	std::vector<CString>& fileList, long* curFrameID)
-{
-	fileList.clear();
-	*curFrameID = 0;
+	ImageSequence result;
+	auto& fileList = result.files;
 
 	// Take whichever separator appears later — drag-drop and some shell APIs
 	// hand us mixed `C:\foo/bar/baz.png`, where only checking '\\' first would
@@ -71,20 +63,16 @@ static void BuildImageSequenceList(const CString& filePath, int srcW, int srcH,
 	                     filePath.ReverseFind(_T('/')));
 	if (slash < 0) {
 		fileList.push_back(filePath);
-		return;
+		return result;
 	}
 
 	CString dir = filePath.Left(slash + 1);
-	CString pattern = dir + _T("*");
-
-	CFileFind finder;
-	BOOL bWorking = finder.FindFile(pattern);
-	while (bWorking) {
-		bWorking = finder.FindNextFile();
-		if (finder.IsDirectory())
-			continue;
-
-		CString candidatePath = finder.GetFilePath();
+	if (*cancelled) return {};
+	const auto folder = q1view::ReadBrowserDirectoryImpl(dir.GetString(), false, cancelled.get());
+	if (folder.error) return {};
+	for (const auto& path : folder.files) {
+		if (*cancelled) return {};
+		CString candidatePath(path.c_str());
 		if (!IsLikelyImageFile(candidatePath))
 			continue;
 
@@ -95,7 +83,7 @@ static void BuildImageSequenceList(const CString& filePath, int srcW, int srcH,
 		if (GetImageResolution(candidatePath, &w, &h) && w == srcW && h == srcH)
 			fileList.push_back(candidatePath);
 	}
-	finder.Close();
+
 
 	// Deterministic, case-insensitive lexical order so zero-padded names
 	// like frame_001.png .. frame_100.png line up naturally. Mixed-pad
@@ -106,8 +94,8 @@ static void BuildImageSequenceList(const CString& filePath, int srcW, int srcH,
 
 	for (size_t i = 0; i < fileList.size(); i++) {
 		if (fileList[i].CompareNoCase(filePath) == 0) {
-			*curFrameID = (long)i;
-			return;
+			result.anchor = (long)i;
+			return result;
 		}
 	}
 
@@ -115,7 +103,7 @@ static void BuildImageSequenceList(const CString& filePath, int srcW, int srcH,
 	// opened file somehow isn't in the scan results, fall back to inserting
 	// it at the front so the sequence still has the right starting frame.
 	fileList.insert(fileList.begin(), filePath);
-	*curFrameID = 0;
+	return result;
 }
 
 MatFrmSrc::MatFrmSrc(SQPane *pane)
@@ -130,20 +118,7 @@ MatFrmSrc::~MatFrmSrc()
 	Release();
 }
 
-bool MatFrmSrc::AreInSameImageSequence(const CString& filePathA, int srcWA, int srcHA,
-	const CString& filePathB, int srcWB, int srcHB)
-{
-	if (srcWA != srcWB || srcHA != srcHB)
-		return false;
 
-	std::vector<CString> fileListA;
-	std::vector<CString> fileListB;
-	long curFrameID = 0;
-	BuildImageSequenceList(filePathA, srcWA, srcHA, fileListA, &curFrameID);
-	BuildImageSequenceList(filePathB, srcWB, srcHB, fileListB, &curFrameID);
-
-	return ContainsPath(fileListA, filePathB) && ContainsPath(fileListB, filePathA);
-}
 
 bool MatFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedCscInfo,
 	int srcW, int srcH, int dstW, int dstH)
@@ -159,32 +134,25 @@ bool MatFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedCscI
 	if (mOcvMat.cols != dstW || mOcvMat.rows != dstH)
 		resize(mOcvMat, mOcvMat, Size(dstW, dstH));
 
-	if (mPane->disableImageSequence) {
-		mFileList.clear();
-		mFileList.push_back(filePath);
-		mCurFrameID = 0;
-	} else {
-		// Treat the rest of the folder as part of the sequence so the timeline
-		// and Left/Right shortcuts work like they do for video sources. Anchor
-		// mCurFrameID to the file the user actually opened — not index 0 — so
-		// navigation feels relative to "where I am" instead of jumping home.
-		BuildFileList(filePath, srcW, srcH);
-	}
-
+	mSequence = mPane->sequence;
+	mCurFrameID = mSequence ? mSequence->anchor : 0;
 	return true;
 }
 
-void MatFrmSrc::BuildFileList(const CString& filePath, int srcW, int srcH)
+void MatFrmSrc::AttachSequence(std::shared_ptr<const ImageSequence> sequence)
 {
-	BuildImageSequenceList(filePath, srcW, srcH, mFileList, &mCurFrameID);
+	mSequence = std::move(sequence);
+	mCurFrameID = mSequence->anchor;
+	// The anchor is already displayed. Defer decoding its successor until playback.
+	mNextPending = mCurFrameID + 1 < GetFrameNum();
 }
 
 bool MatFrmSrc::LoadFrame(long id)
 {
-	if (id < 0 || id >= (long)mFileList.size())
+	if (!mSequence || id < 0 || id >= GetFrameNum())
 		return false;
 
-	Mat next = q1::imreadW(mFileList[id].GetString());
+	Mat next = q1::imreadW(mSequence->files[id].GetString());
 	if (next.data == NULL)
 		return false;
 
@@ -197,14 +165,15 @@ bool MatFrmSrc::LoadFrame(long id)
 
 int MatFrmSrc::GetFrameNum()
 {
-	return (int)std::max<size_t>(mFileList.size(), 1);
+	return mSequence ? int(mSequence->files.size()) : 1;
 }
 
 void MatFrmSrc::Release()
 {
 	if (IsAvailable())
 		mOcvMat.release();
-	mFileList.clear();
+	mSequence.reset();
+	mNextPending = false;
 	mCurFrameID = 0;
 }
 
@@ -233,9 +202,15 @@ bool MatFrmSrc::IsAvailable()
 
 bool MatFrmSrc::FillSceneBuf(BYTE* origBuf)
 {
+	if (mNextPending) {
+		mNextPending = false;
+		// Keep serving the current image if every remaining candidate fails.
+		AdvanceTo(mCurFrameID + 1);
+	}
 	if (mOcvMat.data == NULL)
 		return false;
 
+	mDeliveredFrameID = mCurFrameID;
 	memcpy(origBuf, mOcvMat.data, mPane->origSceneSize);
 
 	// Auto-advance to the next file in the sequence so GetNextFrameID()
@@ -251,11 +226,12 @@ bool MatFrmSrc::FillSceneBuf(BYTE* origBuf)
 
 long MatFrmSrc::GetNextFrameID()
 {
-	return mCurFrameID;
+	return mCurFrameID + (mNextPending ? 1 : 0);
 }
 
 bool MatFrmSrc::SetNextFrameID(long frameID)
 {
+	mNextPending = false;
 	// mOcvMat is in sync with mCurFrameID, so a no-op is genuinely a no-op
 	// (used by SetScene → SetNextFrameID(curFrameID) repeats during play).
 	if (frameID == mCurFrameID && mOcvMat.data != NULL)
@@ -272,7 +248,7 @@ bool MatFrmSrc::AdvanceTo(long startID)
 	// shortcut in SetNextFrameID would lock the user out of advancing past
 	// a bad frame — and a stuck cursor is worse than a one-frame jump.
 	long id = startID;
-	while (id < (long)mFileList.size()) {
+	while (id < GetFrameNum()) {
 		// Avoid re-imread'ing the frame we already hold — happens when a
 		// skip-forward lands on the file that auto-advance pre-loaded.
 		if (id == mCurFrameID && mOcvMat.data != NULL)

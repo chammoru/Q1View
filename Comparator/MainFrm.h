@@ -34,6 +34,7 @@ enum ComparatorTimerID
 {
 	CTI_ID_POS_INVALIDATE = 1,
 	CTI_ID_PLAY,
+	CTI_ID_SEQUENCE,
 
 	CTI_ID_MAX,
 };

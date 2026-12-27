@@ -13,6 +13,7 @@ class CComparatorView;
 #include "FrmSrc.h"
 #include "VidCapFrmSrc.h"
 #include "MatFrmSrc.h"
+#include <future>
 #include "RawFrmSrc.h"
 
 struct SQPane
@@ -33,6 +34,7 @@ struct SQPane
 	std::vector<FrmSrc*> frmSrcs;
 	FrmSrc* frmSrc;
 	bool disableImageSequence;
+	std::shared_ptr<const ImageSequence> sequence;
 	bool rgbValid = false, yuvValid = false;
 
 	inline SQPane()
@@ -144,8 +146,11 @@ struct SQPane
 		rgbValid = yuvValid = false;
 		long candidateCurFrameID = frmSrc->GetNextFrameID();
 		bool ok = frmSrc->FillSceneBuf(origBuf);
-		if (ok)
-			curFrameID = candidateCurFrameID;
+		if (ok) {
+			// Lazy still-image advance can skip missing files or retain the anchor.
+			auto* image = dynamic_cast<MatFrmSrc*>(frmSrc);
+			curFrameID = image ? image->DeliveredFrameID() : candidateCurFrameID;
+		}
 		return ok;
 	}
 };
@@ -158,9 +163,20 @@ struct ComparatorPane : public SQPane
 	int srcW, srcH;
 
 	long frames;
+	std::future<ImageSequence> discovery;
+	std::shared_ptr<std::atomic_bool> cancelDiscovery;
+
+	void ResetSequence()
+	{
+		if (cancelDiscovery) *cancelDiscovery = true;
+		cancelDiscovery.reset();
+		discovery = {};
+		sequence.reset();
+	}
 
 	inline virtual ~ComparatorPane()
 	{
+		ResetSequence();
 	}
 
 	inline ComparatorPane()
@@ -175,12 +191,14 @@ struct ComparatorPane : public SQPane
 
 	void OpenFrmSrc(struct qcsc_info* sortedCscInfo, int dstW, int dstH)
 	{
+		ResetSequence();
 		SQPane::OpenFrmSrc(pathName, sortedCscInfo, srcW, srcH, dstW, dstH);
 		frames = frmSrc ? QMAX(frmSrc->GetFrameNum(), 1) : 0;
 	}
 
 	inline void Release()
 	{
+		ResetSequence();
 		closeFrmSrcs();
 		frames = 0;
 		curFrameID = -1;

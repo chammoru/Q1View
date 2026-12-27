@@ -632,6 +632,9 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 	FileScanThread *fileScanThread;
 
 	switch (nIDEvent) {
+	case CTI_ID_SEQUENCE:
+		if (!pDoc || !pDoc->PollSequences()) KillTimer(CTI_ID_SEQUENCE);
+		return;
 	case CTI_ID_POS_INVALIDATE:
 		pPosInfoView = pDoc->mPosInfoView;
 		pFrmsInfoView = pDoc->mFrmsInfoView;

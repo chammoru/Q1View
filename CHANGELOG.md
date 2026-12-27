@@ -6,6 +6,12 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows Viewer: keep Page Up, Page Down, Home and End responsive in large folders and refresh the file list on navigation after two seconds even when a network share misses change notifications.
+
+- Windows Comparator: display selected still images while discovering matching sequence frames in the background, then update the timeline without changing the displayed images.
+
 ---
 
 ## [2.8.5] — 2026-10-25

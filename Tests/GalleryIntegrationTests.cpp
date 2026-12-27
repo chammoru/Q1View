@@ -1298,7 +1298,7 @@ struct GalleryIntegrationTests {
         auto navigate = [&](UINT key, const CString& expected, bool playing) {
             CRect before; frame->GetWindowRect(before);
             sendKey(key);
-            Require(doc->mPathName.CompareNoCase(expected)==0, "file navigation selects the expected adjacent source");
+            Await([&] { return doc->mPathName.CompareNoCase(expected)==0; }, "file navigation selects the expected adjacent source");
             Await([&] { return view->mStableRgbBufferInfo.addr && doc->mDocState != DOC_JUSTLOAD; }, "adjacent source first frame presented");
             if (playing) Await([&] { return view->mIsPlaying && view->mStableRgbBufferInfo.ID>0; },
                 "adjacent multi-frame source autoplays and advances when the setting is enabled");
@@ -1340,7 +1340,7 @@ struct GalleryIntegrationTests {
         sendKey(VK_PRIOR);
         Await([&] { return view->mIsPlaying; }, "previous video plays before moving back to a photo");
         sendKey(VK_PRIOR);
-        Require(doc->mPathName.CompareNoCase(photo)==0, "navigation returns to the still image");
+        Await([&] { return doc->mPathName.CompareNoCase(photo)==0; }, "navigation returns to the still image");
         Pump(.2);
         Require(!view->mIsPlaying && !doc->mAutoplayAfterPresent && !doc->mAutoplayMessagePending,
             "moving from video to photo cannot consume a stale autoplay request");

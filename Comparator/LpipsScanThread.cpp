@@ -28,7 +28,7 @@ LpipsScanThread::LpipsScanThread(CComparatorDoc* doc, FileScanThread* baseScanne
 		m_pane[i].csLoadInfo = pane->csLoadInfo;
 		m_pane[i].csc2yuv420 = pane->csc2yuv420;
 		m_pane[i].csc2rgb888 = pane->csc2rgb888;
-		m_pane[i].disableImageSequence = pane->disableImageSequence;
+		m_pane[i].sequence = pane->sequence;
 		m_pane[i].available = pane->isAvail();
 	}
 	for (int t = 1; t < 4; ++t) {
@@ -78,7 +78,7 @@ bool LpipsScanThread::threadLoop()
 			scanInfo[i].csc2yuv420 = pane->csc2yuv420;
 			scanInfo[i].csc2rgb888 = pane->csc2rgb888;
 			scanInfo[i].csLoadInfo = pane->csLoadInfo;
-			scanInfo[i].disableImageSequence = pane->disableImageSequence;
+			scanInfo[i].sequence = pane->sequence;
 			scanInfo[i].OpenFrmSrc(pane->pathName, m_doc->mSortedCscInfo,
 				pane->srcW, pane->srcH, m_w, m_h);
 
