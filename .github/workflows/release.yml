@@ -52,6 +52,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate Microsoft Store listing before building
+        shell: pwsh
+        run: ./build/Get-StoreListing.ps1 | Out-Null
+
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v3
 

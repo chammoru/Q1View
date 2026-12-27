@@ -90,40 +90,6 @@ function Publish-StoreSubmission {
         -Attempts 4
 }
 
-function Get-StoreListingBlock {
-    param([Parameter(Mandatory = $true)][string]$HeadingPattern)
-
-    if (-not (Test-Path $StoreListingPath)) {
-        return ""
-    }
-
-    $lines = Get-Content $StoreListingPath -Encoding utf8
-    $inSection = $false
-    $inFence = $false
-    $block = New-Object System.Collections.Generic.List[string]
-
-    foreach ($line in $lines) {
-        if (-not $inSection) {
-            if ($line -match $HeadingPattern) {
-                $inSection = $true
-            }
-            continue
-        }
-        if ($line -match '^```') {
-            if ($inFence) {
-                break
-            }
-            $inFence = $true
-            continue
-        }
-        if ($inFence) {
-            $block.Add($line)
-        }
-    }
-
-    return (($block -join "`n").Trim())
-}
-
 function Set-ListingText {
     param(
         $Node,
@@ -170,8 +136,8 @@ function Update-StoreMetadata {
         return $true
     }
 
-    $storeDescription = Get-StoreListingBlock '^## Description '
-    $storeShortDescription = Get-StoreListingBlock '^## Short description '
+    $storeDescription = $listing.Description
+    $storeShortDescription = $listing.ShortDescription
 
     $getResult = Invoke-MsStoreCommand `
         -Description "Get Microsoft Store submission metadata" `
@@ -225,6 +191,7 @@ function Update-StoreMetadataBestEffort {
     }
 }
 
+$listing = & "$PSScriptRoot/Get-StoreListing.ps1" -StoreListingPath $StoreListingPath
 try {
     Stage-StorePackage
 } catch {

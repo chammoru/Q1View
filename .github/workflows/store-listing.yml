@@ -1,0 +1,49 @@
+name: Store listing
+on:
+  push:
+    branches: [master]
+    paths: ['docs/STORE_LISTING.md', 'build/*Store*.ps1', 'Tests/StoreListingTests.ps1', '.github/workflows/store-listing.yml']
+  pull_request:
+    paths: ['docs/STORE_LISTING.md', 'build/*Store*.ps1', 'Tests/StoreListingTests.ps1', '.github/workflows/store-listing.yml']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version from CHANGELOG (without v)
+        required: true
+        type: string
+      submission:
+        description: Expected last published Store submission ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate listing limits
+        shell: pwsh
+        run: |
+          $listing = ./build/Get-StoreListing.ps1
+          Write-Host "Description: $($listing.Description.Length)/10000; short: $($listing.ShortDescription.Length)/256"
+          ./Tests/StoreListingTests.ps1
+  publish:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    concurrency: store-listing
+    steps:
+      - uses: actions/checkout@v5
+      - name: Update published listing without replacing packages
+        shell: pwsh
+        env:
+          TENANT: ${{ secrets.AZURE_AD_TENANT_ID }}
+          CLIENT: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          PRODUCT: ${{ vars.STORE_PRODUCT_ID }}
+          VERSION: ${{ inputs.version }}
+          EXPECTED: ${{ inputs.submission }}
+        run: ./build/Update-StoreListing.ps1
