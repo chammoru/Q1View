@@ -26,6 +26,8 @@
 
 namespace {
 FILE* report;
+std::atomic_int probesStarted{0}, probesFinished{0};
+std::atomic_bool closingSequenceTest{false};
 constexpr int METRIC_SSIM_IDX = 1;
 void Check(bool value, const char* message) {
 	fprintf(report, "%s: %s\n", value ? "PASS" : "FAIL", message); fflush(report);
@@ -305,6 +307,15 @@ void CheckSourceCommandButton()
 }
 }
 
+bool CheckSequenceShutdown()
+{
+	if (!closingSequenceTest) return true;
+	const bool ok = probesStarted == 2 && probesFinished == 2;
+	fprintf(report, "%s: WM_CLOSE joined replaced and current discovery workers\n", ok ? "PASS" : "FAIL");
+	fclose(report);
+	return ok;
+}
+
 int RunComparerTypographyTests() {
 	wchar_t output[MAX_PATH] = {};
 	GetEnvironmentVariableW(L"Q1VIEW_COMPARER_TEST_REPORT", output, _countof(output));
@@ -312,12 +323,85 @@ int RunComparerTypographyTests() {
 	report=_wfsopen(output,L"w",_SH_DENYNO);
 	if (!report) return 2;
 	try {
-		CheckSourceCommandButton();
+		const bool sequenceOnly = GetEnvironmentVariableW(L"Q1VIEW_SEQUENCE_ONLY", nullptr, 0) != 0;
+		if (!sequenceOnly) CheckSourceCommandButton();
 		auto* frame = static_cast<CMainFrame*>(AfxGetMainWnd());
 		Check(frame != nullptr, "real Comparer frame created");
 		auto* doc = static_cast<CComparatorDoc*>(frame->GetActiveDocument());
 		Check(doc != nullptr, "real Comparer document created");
 		doc->SelectMetric(METRIC_PSNR_IDX);
+		if (sequenceOnly) {
+			frame->ChangeNumOfViews(2);
+			wchar_t temp[MAX_PATH];
+			GetTempPathW(MAX_PATH, temp);
+			CString root;
+			root.Format(L"%sq1-sequence-%lu-%llu\\", temp, GetCurrentProcessId(), GetTickCount64());
+			Check(CreateDirectoryW(root, nullptr), "unique sequence directory");
+			std::vector<CString> paths;
+			for (auto sub : {L"left\\", L"right\\"}) {
+				CString folder = root + sub;
+				Check(CreateDirectoryW(folder, nullptr), "sequence folder");
+				for (auto name : {L"c.png", L"a.png", L"b.png"})
+					Check(CopyFileW(L"Tests\\fixtures\\sample_16x16.png", folder + name, TRUE), "sequence fixture");
+				paths.push_back(folder + L"b.png");
+			}
+			Check(doc->OpenMultiFiles(paths), "open two independent sequences");
+			auto& a = doc->mPane[0];
+			auto& b = doc->mPane[1];
+			const auto deadline = GetTickCount64() + 10000;
+			while ((a.frames != 3 || b.frames != 3) && GetTickCount64() < deadline) Pump(20);
+			Check(a.frames == 3 && b.frames == 3 && a.curFrameID == 1 && b.curFrameID == 1,
+				"sequence publication retains both anchors");
+			// Temporarily hide the only successor without deleting any file.
+			const CString next = root + L"left\\c.png";
+			const CString held = root + L"left\\held.tmp";
+			WaitForAnalysis(doc);
+			Check(MoveFileW(next, held), "hold successor fixture");
+			std::vector<BYTE> pixels(a.origBuf, a.origBuf + a.origSceneSize);
+			Check(a.FillSceneBuf(a.origBuf) && a.curFrameID == 1 &&
+				std::equal(pixels.begin(), pixels.end(), a.origBuf), "failed advance keeps anchor pixels and ID");
+			Check(MoveFileW(held, next), "restore successor fixture");
+			Check(a.SetNextFrameID(2), "position restored successor");
+			Check(doc->NextScenes() && a.curFrameID == 2 && b.curFrameID == 2, "next after discovery");
+			Check(doc->OffsetScenes(-1) && a.curFrameID == 1 && b.curFrameID == 1, "seek back after discovery");
+			Check(doc->OpenMultiFiles(paths), "restart discovery");
+			Check(doc->OpenMultiFiles({paths[0], root + L"left\\c.png"}), "replace with same-folder comparison");
+			Pump(200);
+			Check(a.frames == 1 && b.frames == 1 && !a.discovery.valid() && !b.discovery.valid(), "discard stale results");
+			doc->CloseSource(1);
+			doc->CloseSource(0);
+			for (auto sub : {L"left\\", L"right\\"}) {
+				for (auto name : {L"c.png", L"a.png", L"b.png"}) DeleteFileW(root + sub + name);
+				RemoveDirectoryW(root + sub);
+			}
+			RemoveDirectoryW(root);
+
+			// Hold both generations until shutdown. The second worker signals the
+			// first only after the document requests cancellation in WM_CLOSE.
+			static std::atomic_bool releaseOld{false};
+			doc->discoveryProbe = [](const std::atomic_bool& cancel) {
+				const bool old = ++probesStarted == 1;
+				const auto timeout = GetTickCount64() + 10000;
+				while ((!cancel || (old && !releaseOld)) && GetTickCount64() < timeout) Sleep(1);
+				if (!cancel || (old && !releaseOld)) return;
+				if (!old) releaseOld = true;
+				Sleep(50);
+				++probesFinished;
+			};
+			wchar_t sample[MAX_PATH];
+			GetFullPathNameW(L"Tests\\fixtures\\sample_16x16.png", MAX_PATH, sample, nullptr);
+			auto startProbe = [&](int expected) {
+				Check(doc->OpenMultiFiles({sample}), "start discovery before close");
+				const auto limit = GetTickCount64() + 3000;
+				while (probesStarted < expected && GetTickCount64() < limit) Pump(10);
+				Check(probesStarted == expected, "worker reached discovery barrier");
+			};
+			startProbe(1);
+			startProbe(2);
+			Check(probesFinished == 0, "replaced and current workers outstanding");
+			closingSequenceTest = true;
+			return 0;
+		}
 		// An isolated test profile may still restore a maximized startup state.
 		// Normalize it before taking equal-size movement pixel baselines.
 		frame->ShowWindow(SW_RESTORE);

@@ -50,7 +50,7 @@ SmpError FileScanThread::readyToRun()
 			}
 			scan.colorSpace = pane.colorSpace; scan.csLoadInfo = pane.csLoadInfo;
 			scan.csc2yuv420 = pane.csc2yuv420; scan.csc2rgb888 = pane.csc2rgb888;
-			scan.disableImageSequence = pane.disableImageSequence;
+			scan.sequence = pane.sequence;
 			scan.OpenFrmSrc(pane.pathName, mDoc->mSortedCscInfo,
 				pane.srcW, pane.srcH, mDoc->mW, mDoc->mH);
 		}

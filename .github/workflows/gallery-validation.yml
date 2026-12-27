@@ -5,6 +5,9 @@ on:
     branches: [master, feature/81-gpu-gallery]
     paths:
       - 'Viewer/Gallery*'
+      - 'Viewer/BrowserDirectoryWin.h'
+      - 'Viewer/ViewerFileOrder.h'
+      - 'Tests/ViewerDirectoryTests.*'
       - 'Viewer/ThumbnailPane.*'
       - 'Viewer/MainFrm.*'
       - 'Viewer/Viewer.cpp'
@@ -28,6 +31,9 @@ on:
   pull_request:
     paths:
       - 'Viewer/Gallery*'
+      - 'Viewer/BrowserDirectoryWin.h'
+      - 'Viewer/ViewerFileOrder.h'
+      - 'Tests/ViewerDirectoryTests.*'
       - 'Viewer/ThumbnailPane.*'
       - 'Viewer/MainFrm.*'
       - 'Viewer/Viewer.cpp'
@@ -67,6 +73,12 @@ jobs:
       - uses: microsoft/setup-msbuild@v3
       - name: Generate test version
         run: ./build/Write-Q1ViewVersion.ps1 -Version '0.0.0-gallery81'
+      - name: Viewer directory enumeration and ordering
+        run: |
+          msbuild Tests/ViewerDirectoryTests.vcxproj /m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./Tests/bin/x64/Release/ViewerDirectoryTests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Layout and core regression tests
         run: |
           msbuild Tests/GalleryLayoutTests.vcxproj /m /p:Configuration=Release /p:Platform=x64
@@ -115,6 +127,15 @@ jobs:
         run: |
           msbuild Comparator/Comparator.sln /m /restore /p:Configuration=Release /p:Platform=x64 /p:Q1ViewComparerTests=true /p:IntDir=x64/AppearanceTests/ /p:OutDir=x64/AppearanceTests/
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Comparator background sequence discovery
+        timeout-minutes: 2
+        run: |
+          $env:Q1VIEW_SEQUENCE_ONLY = '1'
+          $env:Q1VIEW_COMPARER_TEST_REPORT = "$env:RUNNER_TEMP/comparer-sequences.txt"
+          $test = Start-Process ./Comparator/x64/AppearanceTests/Comparator.exe -PassThru -WindowStyle Hidden
+          if (-not $test.WaitForExit(60000)) { throw 'Sequence test timed out' }
+          Get-Content $env:Q1VIEW_COMPARER_TEST_REPORT
+          if ($test.ExitCode -ne 0) { throw "Sequence test failed ($($test.ExitCode))" }
       - name: Comparer appearance and source-state integration tests
         timeout-minutes: 2
         run: |

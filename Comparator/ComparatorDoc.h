@@ -4,6 +4,8 @@
 
 
 #pragma once
+#include "../QCommon/inc/QDiscoveryWorkers.h"
+#include <functional>
 
 #include "afx.h"
 
@@ -50,6 +52,10 @@ public:
 	};
 
 	ComparatorPane *mPane;
+	q1view::DiscoveryWorkers mSequenceWorkers;
+#ifdef Q1VIEW_COMPARER_TESTS
+	std::function<void(const std::atomic_bool&)> discoveryProbe;
+#endif
 
 	float mD, mN;
 	int mW, mH;
@@ -123,6 +129,7 @@ public:
 	bool IsRGBCompare(const SQPane *paneA, const SQPane *paneB) const;
 	void RefleshPaneImages(ComparatorPane *pane, bool settingChanged);
 	void StopAnalysis();
+	bool PollSequences();
 	void RebuildComparisons(unsigned changedSlots = 0xf);
 	void CloseSource(int slot);
 	std::vector<int> ComparisonTargets() const;

@@ -3,6 +3,8 @@
 #include "SThread.h"
 #include "qimage_cs.h"
 
+#include <memory>
+struct ImageSequence;
 class CComparatorDoc;
 class FileScanThread;
 
@@ -30,7 +32,7 @@ private:
 		QIMAGE_CS_INFO_FN csLoadInfo;
 		QIMAGE_CSC_FN csc2yuv420;
 		QIMAGE_CSC_FN csc2rgb888;
-		bool disableImageSequence;
+		std::shared_ptr<const ImageSequence> sequence;
 		bool available;
 	};
 

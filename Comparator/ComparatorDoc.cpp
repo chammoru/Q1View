@@ -3,6 +3,7 @@
 //
 
 #include "stdafx.h"
+#include <thread>
 #include "Comparator.h"
 
 #include "ComparatorDoc.h"
@@ -117,6 +118,7 @@ CComparatorDoc::CComparatorDoc()
 
 CComparatorDoc::~CComparatorDoc()
 {
+	mSequenceWorkers.Stop();
 	StopLpipsScanThread();
 
 	mFileScanThread->requestExitAndWait();
@@ -302,6 +304,25 @@ void CComparatorDoc::LoadSourceImage(ComparatorPane *pane)
 
 	ReadSource4View(pane);
 
+	if (!pane->disableImageSequence && dynamic_cast<MatFrmSrc*>(pane->frmSrc)) {
+		// Capture only value data. Replacing a pane can discard its future without joining SMB I/O.
+		pane->cancelDiscovery = std::make_shared<std::atomic_bool>(false);
+		std::packaged_task<ImageSequence()> task([path = pane->pathName, w = pane->srcW,
+#ifdef Q1VIEW_COMPARER_TESTS
+			probe = discoveryProbe,
+#endif
+			h = pane->srcH, cancel = pane->cancelDiscovery] {
+#ifdef Q1VIEW_COMPARER_TESTS
+			if (probe) probe(*cancel);
+#endif
+			return MatFrmSrc::DiscoverSequence(path, w, h, cancel);
+		});
+		if (pMainFrm->SetTimer(CTI_ID_SEQUENCE, 50, nullptr)) {
+			pane->discovery = task.get_future();
+			try { mSequenceWorkers.Start(pane->cancelDiscovery, std::move(task)); }
+			catch (const std::system_error&) { pane->ResetSequence(); }
+		}
+	}
 	pMainFrm->UpdateMagnication(mN);
 }
 
@@ -329,6 +350,34 @@ void CComparatorDoc::RefleshPaneImages(ComparatorPane *pane, bool settingChanged
 	if (settingChanged)
 		for (auto other : GetOtherPanes(pane)) if (other->isAvail()) LoadSourceImage(other);
 	if (!mBatchOpening) RebuildComparisons(settingChanged ? 0xf : 1u << (pane - mPane));
+}
+
+bool CComparatorDoc::PollSequences()
+{
+	if (mBatchOpening) return true;
+	unsigned changed = 0;
+	bool pending = false;
+	for (int i = 0; i < 4; ++i) {
+		auto& pane = mPane[i];
+		if (!pane.discovery.valid()) continue;
+		if (pane.discovery.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+			pending = true;
+			continue;
+		}
+		ImageSequence result;
+		try { result = pane.discovery.get(); }
+		catch (...) { LOGWRN("Image sequence discovery failed for slot %d", i); continue; }
+		auto* source = dynamic_cast<MatFrmSrc*>(pane.frmSrc);
+		if (!source || result.files.size() <= 1) continue;
+		if (!changed) StopAnalysis();
+		pane.sequence = std::make_shared<ImageSequence>(std::move(result));
+		source->AttachSequence(pane.sequence);
+		pane.frames = source->GetFrameNum();
+		pane.curFrameID = pane.sequence->anchor;
+		changed |= 1u << i;
+	}
+	if (changed) RebuildComparisons(changed);
+	return pending;
 }
 
 void CComparatorDoc::StopAnalysis()

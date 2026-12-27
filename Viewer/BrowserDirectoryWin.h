@@ -2,6 +2,8 @@
 
 // Directory metadata only: never decode a source image while navigating.
 #include <windows.h>
+#include <winternl.h>
+#include <atomic>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -12,9 +14,11 @@ struct BrowserDirectory {
     std::wstring folder;
     std::vector<std::wstring> directories, files;
     DWORD error = ERROR_SUCCESS;
+    bool usedNativeQuery = false;
 };
 
-inline BrowserDirectory ReadBrowserDirectory(std::wstring folder)
+inline BrowserDirectory ReadBrowserDirectoryImpl(std::wstring folder, bool forceFallback,
+    const std::atomic_bool* cancel = nullptr)
 {
     BrowserDirectory result;
     if (!folder.empty() && folder.back() != L'\\') folder += L'\\';
@@ -43,29 +47,97 @@ inline BrowserDirectory ReadBrowserDirectory(std::wstring folder)
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(directory, &info)) { result.error = GetLastError(); return result; }
     if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) { result.error = ERROR_DIRECTORY; return result; }
-    WIN32_FIND_DATAW data{};
-    HANDLE find = FindFirstFileExW((folder + L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
-    if (find == INVALID_HANDLE_VALUE) {
-        result.error = GetLastError();
-        if (result.error == ERROR_FILE_NOT_FOUND) {
-            const DWORD attributes = GetFileAttributesW(folder.c_str());
-            result.error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() :
-                ((attributes & FILE_ATTRIBUTE_DIRECTORY) ? ERROR_SUCCESS : ERROR_DIRECTORY);
+    auto append = [&](const std::wstring& name, DWORD attributes) {
+        if (name == L"." || name == L"..") return;
+        if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
+                result.directories.push_back(folder + name);
+        } else result.files.push_back(folder + name);
+    };
+
+    // FileDirectoryInformation returns names and attributes in one batch.
+    // Keep the request within the SMB 64 KiB limit.
+    using Query = NTSTATUS (NTAPI *)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID,
+        PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS, BOOLEAN, PUNICODE_STRING, BOOLEAN);
+    static const auto query = reinterpret_cast<Query>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryDirectoryFile"));
+    struct DirectoryEntry {
+        ULONG next, index;
+        LARGE_INTEGER creation, access, write, change, size, allocation;
+        ULONG attributes, nameBytes;
+        WCHAR name[1];
+    };
+    constexpr size_t header = offsetof(DirectoryEntry, name);
+    static_assert(header == 64, "FILE_DIRECTORY_INFORMATION layout");
+    bool fallback = forceFallback || !query;
+    if (!fallback) {
+        std::vector<ULONGLONG> buffer(8192);
+        BOOLEAN restart = TRUE;
+        for (;;) {
+            if (cancel && *cancel) { result.error = ERROR_CANCELLED; return result; }
+            IO_STATUS_BLOCK io{};
+            NTSTATUS status = query(directory, nullptr, nullptr, nullptr, &io, buffer.data(),
+                65536, FileDirectoryInformation, FALSE, nullptr, restart);
+            if (status == NTSTATUS(0x80000006L)) break; // STATUS_NO_MORE_FILES
+            if (status != 0 || !io.Information || io.Information > 65536) { fallback = true; break; }
+            restart = FALSE;
+            auto cursor = reinterpret_cast<const BYTE*>(buffer.data());
+            size_t remaining = io.Information;
+            for (;;) {
+                if (remaining < header) { fallback = true; break; }
+                auto entry = reinterpret_cast<const DirectoryEntry*>(cursor);
+                size_t span = entry->next ? entry->next : remaining;
+                if (span > remaining || span < header || !entry->nameBytes ||
+                    entry->nameBytes % sizeof(WCHAR) || entry->nameBytes > span - header ||
+                    (entry->next % alignof(DirectoryEntry))) { fallback = true; break; }
+                append(std::wstring(entry->name, entry->nameBytes / sizeof(WCHAR)), entry->attributes);
+                if (!entry->next) break;
+                cursor += span;
+                remaining -= span;
+            }
+            if (fallback) break;
         }
-        return result;
     }
-    do {
-        if (!wcscmp(data.cFileName, L".") || !wcscmp(data.cFileName, L"..")) continue;
-        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!(data.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
-                result.directories.push_back(folder + data.cFileName);
-        } else result.files.push_back(folder + data.cFileName);
-    } while (FindNextFileW(find, &data));
-    const DWORD error = GetLastError();
-    FindClose(find);
-    if (error != ERROR_NO_MORE_FILES) result.error = error;
-    FILE_STANDARD_INFO standard{};
-    if (!result.error && GetFileInformationByHandleEx(directory, FileStandardInfo, &standard, sizeof(standard)) && standard.DeletePending)
+    if (fallback) {
+        result.directories.clear();
+        result.files.clear();
+        WIN32_FIND_DATAW data{};
+        HANDLE find = FindFirstFileExW((folder + L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+        if (find == INVALID_HANDLE_VALUE) {
+            result.error = GetLastError();
+            if (result.error == ERROR_FILE_NOT_FOUND) {
+                const DWORD attributes = GetFileAttributesW(folder.c_str());
+                result.error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() :
+                    ((attributes & FILE_ATTRIBUTE_DIRECTORY) ? ERROR_SUCCESS : ERROR_DIRECTORY);
+            }
+            return result;
+        }
+        do {
+            if (cancel && *cancel) {
+                FindClose(find);
+                result.error = ERROR_CANCELLED;
+                return result;
+            }
+            append(data.cFileName, data.dwFileAttributes);
+        } while (FindNextFileW(find, &data));
+        const DWORD error = GetLastError();
+        FindClose(find);
+        if (error != ERROR_NO_MORE_FILES) result.error = error;
+    }
+    result.usedNativeQuery = !fallback;
+    // Retain the drawer's delete-pending check on the original open directory.
+    using QueryInfo = NTSTATUS (NTAPI *)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+    static const auto queryInfo = reinterpret_cast<QueryInfo>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    struct StandardInformation {
+        LARGE_INTEGER allocation, endOfFile;
+        ULONG links;
+        BOOLEAN DeletePending, directory;
+    } standard{};
+    IO_STATUS_BLOCK infoStatus{};
+    constexpr auto standardInformation = static_cast<FILE_INFORMATION_CLASS>(5);
+    if (!result.error && queryInfo &&
+        queryInfo(directory, &infoStatus, &standard, sizeof(standard), standardInformation) == 0 && standard.DeletePending)
         result.error = ERROR_PATH_NOT_FOUND;
     const auto less = [](const std::wstring& a, const std::wstring& b) {
         return LessFileNameOrdinal(CString(a.c_str()), CString(b.c_str()));
@@ -73,6 +145,11 @@ inline BrowserDirectory ReadBrowserDirectory(std::wstring folder)
     std::sort(result.directories.begin(), result.directories.end(), less);
     std::sort(result.files.begin(), result.files.end(), less);
     return result;
+}
+
+inline BrowserDirectory ReadBrowserDirectory(std::wstring folder)
+{
+    return ReadBrowserDirectoryImpl(std::move(folder), false);
 }
 
 inline std::wstring BrowserNavigationError(const std::wstring& path, DWORD error)

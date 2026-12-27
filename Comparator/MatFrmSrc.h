@@ -1,5 +1,12 @@
 #pragma once
 #include <vector>
+#include <atomic>
+#include <memory>
+
+struct ImageSequence {
+	std::vector<CString> files;
+	long anchor = 0;
+};
 #include <opencv2/core/core.hpp>
 #include <opencv2/highgui/highgui.hpp>
 #include "FrmSrc.h"
@@ -11,8 +18,9 @@ public:
 
 	virtual ~MatFrmSrc();
 	static bool IsStillImagePath(const CString& pathName);
-	static bool AreInSameImageSequence(const CString& filePathA, int srcWA, int srcHA,
-		const CString& filePathB, int srcWB, int srcHB);
+	static ImageSequence DiscoverSequence(const CString& path, int width, int height,
+		const std::shared_ptr<std::atomic_bool>& cancelled);
+	void AttachSequence(std::shared_ptr<const ImageSequence> sequence);
 	virtual bool Open(const CString& filePath, const struct qcsc_info* sortedCscInfo,
 		int srcW, int srcH, int dstW, int dstH);
 	virtual int GetFrameNum();
@@ -23,16 +31,19 @@ public:
 	virtual bool IsAvailable();
 	virtual bool FillSceneBuf(BYTE* origBuf);
 	virtual long GetNextFrameID();
+	long DeliveredFrameID() const { return mDeliveredFrameID; }
 	virtual bool SetNextFrameID(long frameID);
 	virtual double GetFps();
 
 private:
-	void BuildFileList(const CString& filePath, int srcW, int srcH);
+
 	bool LoadFrame(long id);
 	bool AdvanceTo(long startID);
 
 	cv::Mat mOcvMat;
-	std::vector<CString> mFileList;
+	std::shared_ptr<const ImageSequence> mSequence;
+	bool mNextPending = false;
+	long mDeliveredFrameID = 0;
 	long mCurFrameID;
 	int mDstW, mDstH;
 };

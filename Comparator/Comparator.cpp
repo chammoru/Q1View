@@ -121,6 +121,8 @@ BOOL CComparatorApp::InitInstance()
 	extern int RunComparerTypographyTests();
 	mTestExitCode = RunComparerTypographyTests();
 	m_pMainWnd->SendMessage(WM_CLOSE);
+	extern bool CheckSequenceShutdown();
+	if (!CheckSequenceShutdown()) mTestExitCode = 1;
 	return FALSE;
 #endif
 	return TRUE;

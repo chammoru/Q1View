@@ -3,8 +3,13 @@
 
 
 #pragma once
+#include "../QCommon/inc/QDiscoveryWorkers.h"
 
+#include <memory>
+#include <future>
+#include <deque>
 struct ViewerSyncInputState;
+struct NavigationCache;
 class DxgiPresenter;
 
 #include <Mmsystem.h>
@@ -244,7 +249,16 @@ private:
 	void ReleaseBackBuffer();
 	bool PresentBackBuffer(CDC *pDC);
 	CRect CvtCoord2Show(const CRect &rt);
-	bool FindFile(CViewerDoc* pDoc, UINT nChar);
+	struct FileKey { UINT key; bool remote; };
+	std::deque<FileKey> mFileKeys;
+	std::shared_ptr<NavigationCache> mNavigationCache;
+	q1view::DiscoveryWorkers mLookupWorkers;
+	std::shared_ptr<std::atomic_bool> mCancelLookup;
+	std::future<std::wstring> mPendingFilePath;
+	UINT mNavigationGeneration = 0;
+	void QueueFileKey(UINT key, bool remote);
+	void StartFileLookup();
+	void CompleteFileLookup();
 	bool HandleNavigationKey(UINT nChar);
 	UINT GetDisplayOptions() const;
 	void BroadcastDisplayOptions();

@@ -7,7 +7,8 @@
 
 #include "ViewerDoc.h"
 #include "ViewerView.h"
-#include "ViewerFileOrder.h"
+#include "BrowserDirectoryWin.h"
+#include <thread>
 #include "DxgiPresenter.h"
 
 #include "QMath.h"
@@ -1953,61 +1954,142 @@ cv::Mat CViewerView::GetRoiMat()
 	return CreateRoiMat(x0, y0, w, h);
 }
 
-bool CViewerView::FindFile(CViewerDoc* pDoc, UINT nChar)
-{
-	if (!pDoc || pDoc->mPathName.IsEmpty() || pDoc->mPurePathRegex.IsEmpty()) return false;
-	std::vector<CString> files;
-	q1view::CollectSortedFilePaths(pDoc->mPurePathRegex, files);
+namespace {
+constexpr UINT_PTR FileLookupTimer = 0x51A2;
+}
 
-	CString candidate = _T("");
-	int cur = -1;
-	for (int i = 0; i < (int)files.size(); i++) {
-		if (files[i].CompareNoCase(pDoc->mPathName) == 0) {
-			cur = i;
+struct NavigationCache {
+	HANDLE watch = INVALID_HANDLE_VALUE;
+	q1view::BrowserDirectory snapshot;
+	ULONGLONG scannedAt = 0;
+	static constexpr ULONGLONG maxAgeMs = 2000;
+	~NavigationCache() { if (watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch); }
+
+	std::wstring Lookup(const std::wstring& folder, const CString& current, UINT nChar, const std::atomic_bool& cancel)
+	{
+		if (cancel) return {};
+		// Register before reading. Changes during a scan stay signalled for the next key.
+		if (watch == INVALID_HANDLE_VALUE || snapshot.folder != folder || snapshot.error ||
+			// Some shares accept a watch but never signal it. Refresh lazily on input.
+			GetTickCount64() - scannedAt >= maxAgeMs || WaitForSingleObject(watch, 0) != WAIT_TIMEOUT) {
+			if (watch != INVALID_HANDLE_VALUE) FindCloseChangeNotification(watch);
+			watch = FindFirstChangeNotificationW(folder.c_str(), FALSE, FILE_NOTIFY_CHANGE_FILE_NAME);
+			scannedAt = GetTickCount64();
+			snapshot = q1view::ReadBrowserDirectoryImpl(folder, false, &cancel);
+		}
+		if (snapshot.error) return {};
+		const auto& files = snapshot.files;
+		std::wstring candidate;
+		int cur = -1;
+		for (int i = 0; i < (int)files.size(); i++) {
+			if (current.CompareNoCase(files[i].c_str()) == 0) {
+				cur = i;
+				break;
+			}
+		}
+
+		switch (nChar) {
+		case VK_PRIOR:
+			if (cur > 0)
+				candidate = files[cur - 1];
+			else if (cur < 0 && !files.empty())
+				candidate = files.back();
+			break;
+		case VK_NEXT:
+			if (cur >= 0 && cur + 1 < (int)files.size())
+				candidate = files[cur + 1];
+			break;
+		case VK_HOME:
+			if (!files.empty() && cur != 0)
+				candidate = files.front();
+			break;
+		case VK_END:
+			if (!files.empty() && cur != (int)files.size() - 1)
+				candidate = files.back();
 			break;
 		}
+		return candidate;
 	}
+};
 
-	switch (nChar) {
-	case VK_PRIOR:
-		if (cur > 0)
-			candidate = files[cur - 1];
-		else if (cur < 0 && !files.empty())
-			candidate = files.back();
-		break;
-	case VK_NEXT:
-		if (cur >= 0 && cur + 1 < (int)files.size())
-			candidate = files[cur + 1];
-		break;
-	case VK_HOME:
-		if (!files.empty() && cur != 0)
-			candidate = files.front();
-		break;
-	case VK_END:
-		if (!files.empty() && cur != (int)files.size() - 1)
-			candidate = files.back();
-		break;
+void CViewerView::QueueFileKey(UINT key, bool remote)
+{
+	auto* doc = GetDocument();
+	if (doc->mPathName.IsEmpty() || doc->mPurePathName.IsEmpty()) return;
+	if (mNavigationGeneration != doc->mOpenGeneration) {
+		if (mCancelLookup) *mCancelLookup = true;
+		mFileKeys.clear();
+		mPendingFilePath = {};
+		mNavigationCache.reset();
 	}
+	mNavigationGeneration = doc->mOpenGeneration;
+	mFileKeys.push_back({key, remote});
+	if (!mPendingFilePath.valid()) StartFileLookup();
+}
 
-	if (candidate != _T("")) {
-		// Folder navigation keeps the current window size and fits the next
-		// image into the viewport (issue #69), unlike a fresh open which sizes
-		// the frame to the image.
-		LoadLayout prevLayout = pDoc->mLoadLayout;
+void CViewerView::StartFileLookup()
+{
+	auto* doc = GetDocument();
+	if (!mNavigationCache) mNavigationCache = std::make_shared<NavigationCache>();
+	// A packaged task never joins on future destruction. No worker references the view.
+	mCancelLookup = std::make_shared<std::atomic_bool>(false);
+	std::packaged_task<std::wstring()> lookup([cache = mNavigationCache, cancel = mCancelLookup,
+		folder = std::wstring(doc->mPurePathName.GetString()), current = doc->mPathName,
+		key = mFileKeys.front().key] { return cache->Lookup(folder, current, key, *cancel); });
+	mPendingFilePath = lookup.get_future();
+	try {
+		if (!SetTimer(FileLookupTimer, 10, nullptr)) {
+			mPendingFilePath = {};
+			mFileKeys.clear();
+			return;
+		}
+		mLookupWorkers.Start(mCancelLookup, std::move(lookup));
+	} catch (const std::system_error&) {
+		mPendingFilePath = {};
+		mFileKeys.clear();
+	}
+}
+
+void CViewerView::CompleteFileLookup()
+{
+	if (mPendingFilePath.valid() && mPendingFilePath.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+	KillTimer(FileLookupTimer);
+	if (!mPendingFilePath.valid()) return;
+	auto* pDoc = GetDocument();
+	if (mNavigationGeneration != pDoc->mOpenGeneration) {
+		mPendingFilePath = {};
+		mFileKeys.clear();
+		return;
+	}
+	const auto request = mFileKeys.front();
+	mFileKeys.pop_front();
+	CString candidate;
+	try { candidate = mPendingFilePath.get().c_str(); }
+	catch (...) { mNavigationCache.reset(); }
+	if (!candidate.IsEmpty()) {
+		if (mIsPlaying) KillPlayTimerSafe();
+		const LoadLayout previous = pDoc->mLoadLayout;
 		pDoc->mLoadLayout = LOAD_FIT_TO_WINDOW;
-		// Keep the existing in-place navigation path, but distinguish this
-		// explicit user choice from an internal reload for autoplay purposes.
 		BOOL opened = pDoc->OpenNavigatedDocument(candidate);
-		pDoc->mLoadLayout = prevLayout;
+		pDoc->mLoadLayout = previous;
 		if (opened) {
 			pDoc->SetPathName(candidate, TRUE);
-			return true;
+			if (!request.remote) {
+				ViewerSyncInputState input = {};
+				switch (request.key) {
+				case VK_HOME: input.command = VIEWER_SYNC_FIRST_FILE; break;
+				case VK_END: input.command = VIEWER_SYNC_LAST_FILE; break;
+				case VK_PRIOR: input.command = VIEWER_SYNC_PREVIOUS_FILE; break;
+				case VK_NEXT: input.command = VIEWER_SYNC_NEXT_FILE; break;
+				}
+				static_cast<CMainFrame*>(AfxGetMainWnd())->BroadcastSyncInput(input);
+			}
+			mKeyProcessing = true;
+			Invalidate(FALSE);
 		}
-	} else {
-		LOGWRN("reach the end in this directory");
 	}
-
-	return false;
+	mNavigationGeneration = pDoc->mOpenGeneration;
+	if (!mFileKeys.empty()) StartFileLookup();
 }
 
 void CViewerView::ToggleFullScreen()
@@ -2264,7 +2346,7 @@ void CViewerView::ApplySyncInput(const ViewerSyncInputState &input)
 			key = VK_END;
 		else if (input.command == VIEWER_SYNC_NEXT_FILE)
 			key = VK_NEXT;
-		result = FindFile(pDoc, key) ? 0 : -1;
+		QueueFileKey(key, true);
 		break;
 	}
 	case VIEWER_SYNC_VIEW_STATE:
@@ -2335,10 +2417,7 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 		}
 		if (pDoc->mFrames > 1) {
 			result = pDoc->FirstScene();
-		} else if (FindFile(pDoc, VK_HOME)) {
-			result = 0;
-			input.command = VIEWER_SYNC_FIRST_FILE;
-		}
+		} else QueueFileKey(VK_HOME, false);
 		break;
 	case VK_END:
 		if (mIsPlaying) {
@@ -2347,30 +2426,21 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 		}
 		if (pDoc->mFrames > 1) {
 			result = pDoc->LastScene();
-		} else if (FindFile(pDoc, VK_END)) {
-			result = 0;
-			input.command = VIEWER_SYNC_LAST_FILE;
-		}
+		} else QueueFileKey(VK_END, false);
 		break;
 	case VK_PRIOR:
 		if (mIsPlaying) {
 			KillPlayTimerSafe();
 			stoppedPlayback = true;
 		}
-		if (FindFile(pDoc, VK_PRIOR)) {
-			result = 0;
-			input.command = VIEWER_SYNC_PREVIOUS_FILE;
-		}
+		QueueFileKey(VK_PRIOR, false);
 		break;
 	case VK_NEXT:
 		if (mIsPlaying) {
 			KillPlayTimerSafe();
 			stoppedPlayback = true;
 		}
-		if (FindFile(pDoc, VK_NEXT)) {
-			result = 0;
-			input.command = VIEWER_SYNC_NEXT_FILE;
-		}
+		QueueFileKey(VK_NEXT, false);
 		break;
 	default:
 		return false;
@@ -2508,6 +2578,8 @@ OnKeyDefault:
 
 void CViewerView::OnDestroy()
 {
+	KillTimer(FileLookupTimer);
+	mLookupWorkers.Stop();
 	CView::OnDestroy();
 
 	mBufferPool->disable();
@@ -2571,6 +2643,7 @@ LRESULT CViewerView::OnTypographyChanged(WPARAM, LPARAM)
 
 void CViewerView::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == FileLookupTimer) { CompleteFileLookup(); return; }
 	if (nIDEvent == SCALING_TOAST_TIMER) {
 		KillTimer(SCALING_TOAST_TIMER);
 		mScalingToast.Empty();
