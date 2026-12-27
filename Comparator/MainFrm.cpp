@@ -382,7 +382,10 @@ LRESULT CMainFrame::WindowProc(UINT message, WPARAM wp, LPARAM lp)
 	}
 	LRESULT result = 0;
 	if (mUiFrame.Before(message, wp, lp, result)) return result;
+	// A nested close can delete the frame before the outer dispatch returns.
+	const HWND frame = m_hWnd;
 	result = CFrameWnd::WindowProc(message, wp, lp);
+	if (CWnd::FromHandlePermanent(frame) != this) return result;
 	if (message == WM_DESTROY) { mUiFrame.Destroy(); return result; }
 	if (message == WM_CREATE && result != -1) {
 		mUiFrame.ReserveMenuWidth(ID_MAGNIFY, L"888.88x");

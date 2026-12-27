@@ -245,6 +245,9 @@ public:
 
 // Helper
 private:
+#ifdef Q1VIEW_GALLERY_TESTS
+	friend struct GalleryIntegrationTests;
+#endif
 	bool EnsureBackBuffer(CDC *pDC);
 	void ReleaseBackBuffer();
 	bool PresentBackBuffer(CDC *pDC);
@@ -276,7 +279,7 @@ private:
 
 	CDC mBackDC;
 	CBitmap mBackBitmap;
-	CBitmap *mPrevBackBitmap;
+	HBITMAP mPrevBackBitmap;
 	void *mBackBits;
 	DxgiPresenter *mDxgiPresenter;
 	int mBackW;

@@ -339,7 +339,12 @@ bool CViewerView::EnsureBackBuffer(CDC *pDC)
 		return false;
 	}
 
-	mPrevBackBitmap = mBackDC.SelectObject(&mBackBitmap);
+	// The MFC wrapper for the previous bitmap can expire at idle.
+	mPrevBackBitmap = static_cast<HBITMAP>(::SelectObject(mBackDC.GetSafeHdc(), bitmap));
+	if (!mPrevBackBitmap) {
+		ReleaseBackBuffer();
+		return false;
+	}
 	mBackW = mWClient;
 	mBackH = mHClient;
 
@@ -350,7 +355,7 @@ void CViewerView::ReleaseBackBuffer()
 {
 	if (mBackDC.GetSafeHdc()) {
 		if (mPrevBackBitmap) {
-			mBackDC.SelectObject(mPrevBackBitmap);
+			::SelectObject(mBackDC.GetSafeHdc(), mPrevBackBitmap);
 			mPrevBackBitmap = NULL;
 		}
 		mBackDC.DeleteDC();
