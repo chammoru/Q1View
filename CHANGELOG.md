@@ -8,6 +8,8 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ### Fixed
 
+- Windows Viewer and Comparator: check image signatures before loading file contents so opening or switching large videos no longer reads the entire video into memory to test for a still image.
+
 - Windows Viewer: keep Page Up, Page Down, Home and End responsive in large folders and refresh the file list on navigation after two seconds even when a network share misses change notifications.
 
 - Windows Comparator: display selected still images while discovering matching sequence frames in the background, then update the timeline without changing the displayed images.
