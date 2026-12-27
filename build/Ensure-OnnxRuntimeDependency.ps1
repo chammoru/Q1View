@@ -217,7 +217,8 @@ try {
     New-Item -ItemType Directory -Force $extractRoot | Out-Null
 
     Write-Host "Extracting ONNX Runtime $Version to $installRootPath"
-    Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $extractRoot)
 
     if (Test-Path $installRootPath) {
         Remove-Item -LiteralPath $installRootPath -Recurse -Force
