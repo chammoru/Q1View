@@ -225,7 +225,8 @@ try {
     New-Item -ItemType Directory -Force $extractRoot | Out-Null
 
     Write-Host "Extracting HEIF dependency to $installRootPath"
-    Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $extractRoot)
 
     Clear-InstallRoot -Root $installRootPath -RepoRoot $repoRoot
     Copy-InstallPayload -ExtractRoot $extractRoot -InstallRoot $installRootPath -Triplet $Triplet
