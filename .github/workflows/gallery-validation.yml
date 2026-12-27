@@ -115,6 +115,22 @@ jobs:
         run: |
           msbuild Comparator/Comparator.sln /m /restore /p:Configuration=Release /p:Platform=x64 /p:Q1ViewComparerTests=true /p:IntDir=x64/AppearanceTests/ /p:OutDir=x64/AppearanceTests/
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Stage verified LPIPS models for unattended Comparer tests
+        shell: pwsh
+        run: |
+          # Match Comparator/MlModelProvisioner.cpp to avoid its interactive download prompt.
+          $models = @{
+            'lpips_alex.onnx' = '6742F1268D6E3D577A91ABC7B8D21AA34F2F94072809046656E1EDF968166006'
+            'lpips_vgg.onnx' = '5621992EE96D284567C147B7521097BE4219A213FB14FC2AA168F423FAE8FC2F'
+          }
+          $dir = New-Item -ItemType Directory -Force ./Comparator/x64/AppearanceTests/models
+          foreach ($name in $models.Keys) {
+            $path = Join-Path $dir.FullName $name
+            Invoke-WebRequest "https://github.com/chammoru/Q1View/releases/download/models-lpips-v1/$name" -OutFile $path -MaximumRetryCount 3
+            if ((Get-FileHash $path -Algorithm SHA256).Hash -ne $models[$name]) {
+              throw "LPIPS model checksum mismatch: $name"
+            }
+          }
       - name: Comparer appearance and source-state integration tests
         timeout-minutes: 2
         run: |

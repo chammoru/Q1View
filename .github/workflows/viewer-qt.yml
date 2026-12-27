@@ -61,7 +61,10 @@ jobs:
       - name: Install libheif (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install --overwrite libheif
+          # --overwrite does not propagate to dependencies. The Intel runner
+          # already has Python framework links such as /usr/local/bin/idle3.15.
+          brew install --overwrite python@3.15
+          brew install libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Restore libheif (Windows)
