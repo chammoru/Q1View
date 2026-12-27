@@ -25,7 +25,8 @@ $english = $published.listings.'en-us'.baseListing
 if (!$english) { throw 'Published English listing not found' }
 if ($english.description -ceq $listing.Description -and $english.shortDescription -ceq $listing.ShortDescription -and
     $english.releaseNotes -ceq $notes) { Write-Host 'Already up to date'; return }
-$draft = Invoke-RestMethod -Headers $headers -Uri "$uri/submissions" -Method Post
+# The ingestion API requires JSON content type even on bodyless POSTs.
+$draft = Invoke-RestMethod -Headers $headers -Uri "$uri/submissions" -Method Post -ContentType 'application/json'
 if (!$draft.id) { throw 'No new submission ID returned' }
 Write-Host "Created listing submission $($draft.id)"
 $target = "$uri/submissions/$($draft.id)"
@@ -39,5 +40,5 @@ $updated = Invoke-RestMethod -Headers $headers -Method Put -Uri $target -Content
 $result = $updated.listings.'en-us'.baseListing
 if ($result.description -cne $listing.Description -or $result.shortDescription -cne $listing.ShortDescription -or
     $result.releaseNotes -cne $notes) { throw 'Store did not retain the requested listing text' }
-Invoke-RestMethod -Headers $headers -Uri "$target/commit" -Method Post | Out-Null
+Invoke-RestMethod -Headers $headers -Uri "$target/commit" -Method Post -ContentType 'application/json' | Out-Null
 Write-Host "Submitted listing for $env:VERSION ($($listing.Description.Length) characters)"
