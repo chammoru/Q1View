@@ -25,19 +25,19 @@ Pixel-level viewer and frame comparer for codec, imaging, and QA work. Inspect r
 ```
 Q1View is a Windows toolkit for engineers who need to inspect image and video data at the pixel level instead of just playing it back.
 
-Viewer and Comparator use coordinated Pretendard typography for app-drawn Korean and English text, window titles, application menus and app-owned context menus. Text follows Windows text-size and display scaling settings. Viewer keeps resolution, pixel-format and FPS menus directly accessible and places Browse immediately left of Options, without a duplicate Thumbnail Browser entry in File. Options groups image scaling, video autoplay and theme settings without separate View or More menus. Narrow windows wrap the menus; open files through File > Open or Ctrl+O without a duplicate Open button. Hovering or moving keyboard focus never executes direct commands. Comparator retains its existing menu layout. Viewer's read-only status line keeps the sampling mode on the left and actual magnification on the far right, without duplicate top-level zoom or Fit/100% controls. Video frame/time progress remains available in its existing playback display. Help descriptions wrap and scroll for access to the full shortcut list. Native Windows window buttons and system dialogs retain their familiar behavior.
+Viewer and Comparator share Korean and English typography that follows Windows text size and display scaling. Viewer keeps resolution, pixel format and FPS controls in the menu bar. The status line shows the sampling mode and magnification.
 
-Windows RAW interpretation, copying/pasting image pixels, opening a file in Comparator and clearing a selection use shared availability checks for their existing entry points. Comparator source-format controls are native keyboard-accessible buttons for RAW input, with visible focus and disabled states; decoded-source format controls are disabled instead of offering an inapplicable action.
+Use the keyboard or mouse to change RAW settings, copy pixels, clear selections or open a file in Comparator. Format controls are available only for sources you can reinterpret.
 
-Viewer's autoplay preference applies to videos and multi-frame RAW files, both when opening directly and when moving to the previous or next file, without resizing the current window during navigation. Single-frame inputs, internal refreshes and rotating a paused source do not start playback. RAW resolution and color-space changes update the interpreted image and the visible menu labels. Unavailable commands use muted text rather than decorative dashed outlines; keyboard focus remains distinct from mouse activation.
+Choose whether videos and multi-frame RAW files play automatically when opened or when moving between files. Navigation preserves window size. Rotating a paused source keeps it paused.
 
-Selection Mode is available in Options in both Windows apps, as well as through S and image context menus, with matching check states. Viewer's Sync Input Across Viewer Windows toggle is also available in Options and its context menu. Comparator retains shared pane interaction and the contextual Clear Selection/Esc action.
+Press S or use Options to toggle Selection Mode in either app. Press Esc to clear a selection in Comparator.
 
 Windows Viewer supports native Y4M RAW-frame interpretation even for .yuv filenames: supported layouts retain editable resolution and color-space controls, frame-accurate seeking and autoplay, without treating container headers as pixels or changing the source file.
 
-An empty Windows Viewer session opens with a roomier, DPI-scaled 800×600-class viewing area and measured menu clearance, limited to the monitor work area. The thumbnail drawer stays inside that window. The initial resolution for RAW inputs without recognized dimensions is 800×600 pixels; filename dimensions and a manually selected resolution remain supported.
+Viewer starts with an 800×600 viewing area scaled to your display. RAW inputs default to 800×600 pixels unless the filename specifies dimensions or you choose a resolution.
 
-Viewer's Options > Theme menu offers shared System, Light, and Dark choices for both Viewer and Comparator. Comparator follows automatically without a duplicate theme menu, including its Timeline scrollbar. One saved choice updates application colors and image-surround brightness together and respects Windows high contrast. Theme changes keep open media, zoom, selections, playback, and comparison results intact; image pixels and captured regions are not tinted. Windows-owned dialogs and popup chrome retain their OS appearance.
+Choose System, Light or Dark in Viewer to update both apps without interrupting playback or losing selections. The theme changes the area around the image, never the actual pixels or captured regions.
 
 It is built for codec developers, imaging engineers, computer vision engineers, researchers, and QA teams who need to verify raw buffers, decoded frames, compression artifacts, color conversion, timing behavior, and small visual differences between processing pipelines.
 
@@ -55,13 +55,13 @@ Viewer also supports image-sequence navigation, video playback, frame/time progr
 
 BT.2020 HLG videos are tone-mapped for accurate color and contrast on standard SDR Windows displays instead of being shown with a washed-out legacy color conversion.
 
-The Windows Browse pane displays its current folder in a distinct, read-only path header above both list and gallery views. Long paths keep the current folder visible where space permits, with full-path tooltips and keyboard selection/copy. Directory listings are prepared before replacing the current view; failed navigation preserves the previous folder, selection, scroll and displayed image, with guidance for explicit failures and no repeated background-refresh dialogs.
+Copy the current path from the Browse header. If a folder cannot be opened, Viewer keeps the previous folder, selection, scroll position and image.
 
-In the Windows Viewer, right-click a single thumbnail to open it, copy the file or its path, reveal it in File Explorer, view Windows properties, or move it to the Recycle Bin; right-click a selection of two to four media files and choose Compare selected files to open them in Comparator, or move a larger selection to the Recycle Bin. Delete performs the same confirmed recycle operation. Gallery grids focus on useful image and video previews, while compact mode keeps the complete folder list. Directories use clean **[Folder name]** and **[..]** notation with balanced Pretendard typography instead of decorative folder artwork; long names wrap across the card and use an ellipsis only on the final visible line. Every non-empty folder, including a drive root, starts with a visible **[..]** entry; activating it from `D:\` opens the top-level logical-drive chooser so another volume such as `C:\` can be selected. Backspace and Alt+Up provide the same navigation without interrupting the photo or video in the main view, while Viewer shortcuts remain available when the drawer has focus.
+Right-click a thumbnail to copy the file or path, reveal it in File Explorer or view its properties. Switch between the thumbnail gallery and a compact list. Use Backspace or Alt+Up to move up one level or choose another drive from a drive root.
 
 Choose Auto, Smooth (Bilinear), or Pixel Exact (Nearest) image scaling from Options > Image Scaling. Auto keeps scanned text clear at moderate reductions, suppresses aliasing when large photos are reduced substantially, and preserves exact pixels during close inspection.
 
-Windows Gallery folder and drive captions align at the top left, with the parent entry centered. Windows UI Automation exposes full item names, focus, selection and existing open/scroll actions to assistive tools. Recycle confirmations show the exact count, representative filenames and expandable target paths, with Cancel selected by default. Partial failures identify the files that could not be moved and provide available Windows error details, without promising an in-app Undo. If moving the displayed file to the Recycle Bin fails, Viewer retains the image view and playback state; successful deletion keeps Browse keyboard focus and selects the next or previous surviving image, or clears the view when none remain.
+Recycle confirmations show the file count, names and target paths, with Cancel selected by default. Viewer reports files it could not move. Windows UI Automation exposes names, focus, selection and navigation to assistive tools.
 
 COMPARATOR
 
@@ -123,7 +123,7 @@ TECHNICAL NOTES
 15. Allow Different Resolution mode for cross-resolution comparisons
 16. Portable ZIP available alongside the installer
 17. Cycle raw color space (N) and preset resolutions (D) without reopening the file
-18. Windows Viewer media thumbnail gallery with automatic directory refresh, multi-selection and comparison of two to four sources in Comparator, safe batch Recycle Bin actions, smooth sizing, bounded caching, compact folder notation, modern Korean/Latin typography, global shortcuts, and top-level logical-drive switching
+18. Windows Viewer thumbnail gallery with automatic folder refresh, multi-selection, comparison, confirmed Recycle Bin actions and drive switching
 19. Coordinated Viewer, Comparator, photo, video, and raw-file icons designed for clear recognition across Windows taskbar, Start, and File Explorer surfaces
 20. Shared Korean/English typography, text-size scaling, and System/Light/Dark themes with matching image-surround brightness
 ```
