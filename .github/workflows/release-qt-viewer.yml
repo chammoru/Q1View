@@ -57,7 +57,7 @@ jobs:
       - name: Install libheif (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install libheif
+          brew install --overwrite libheif
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Restore libheif (Windows)

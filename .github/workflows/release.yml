@@ -322,7 +322,8 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null
-          Expand-Archive -LiteralPath $zipPath -DestinationPath $toolRoot -Force
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $toolRoot)
           "$toolRoot" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $toolRoot "msstore.exe") --version
 

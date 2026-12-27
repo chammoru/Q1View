@@ -53,7 +53,8 @@ function Expand-Zip {
     }
 
     New-Item -ItemType Directory -Force $Destination | Out-Null
-    Expand-Archive -LiteralPath $ZipPath -DestinationPath $Destination -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $Destination)
 }
 
 function Test-InstalledConfiguration {
