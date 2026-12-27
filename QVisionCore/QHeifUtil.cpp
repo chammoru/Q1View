@@ -50,22 +50,35 @@ static bool endsWithNoCase(const std::wstring &text, const wchar_t *suffix)
 	return true;
 }
 
+static uint32_t readBigEndian32(const uchar* p)
+{
+	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+
 bool isHeifBuffer(const std::vector<uchar> &data)
 {
-	if (data.size() < 12)
+	if (data.size() < 16 || !equalsBrand(data.data() + 4, "ftyp"))
 		return false;
 
-	if (std::memcmp(&data[4], "ftyp", 4) != 0)
+	size_t header = 8;
+	uint64_t size = readBigEndian32(data.data());
+	if (size == 1) {
+		header = 16;
+		size = (uint64_t(readBigEndian32(data.data() + 8)) << 32) |
+			readBigEndian32(data.data() + 12);
+	}
+	// A valid image needs boxes after ftyp. Reject zero (extends to EOF),
+	// incomplete boxes and partial compatible-brand entries.
+	if (size < header + 8 || size > data.size() || size % 4 != 0)
 		return false;
-
-	if (isHeifBrand(&data[8]))
+	if (isHeifBrand(data.data() + header))
 		return true;
 
-	for (size_t offset = 16; offset + 4 <= data.size(); offset += 4) {
-		if (isHeifBrand(&data[offset]))
+	// Skip minor_version, which is not a brand.
+	for (size_t offset = header + 8; offset < size; offset += 4) {
+		if (isHeifBrand(data.data() + offset))
 			return true;
 	}
-
 	return false;
 }
 

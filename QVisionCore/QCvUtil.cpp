@@ -4,6 +4,9 @@
 #include "QHeifUtil.h"
 
 #include <cstdio>
+#include <cstring>
+#include <memory>
+#include <limits>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -46,51 +49,60 @@ string narrowUtf8(const wstring &text)
 #endif
 }
 
-static bool readFileW(const wstring &filename, vector<uchar> &data)
+// Match the still-image formats supported by the bundled OpenCV codecs
+// and libheif. Never use the suffix as a gate for renamed images.
+static bool hasImageSignature(const vector<uchar>& data)
+{
+	const auto starts = [&](const char* bytes, size_t count) {
+		return data.size() >= count && std::memcmp(data.data(), bytes, count) == 0;
+	};
+	if (starts("RIFF", 4))
+		return data.size() >= 16 && !std::memcmp(data.data() + 8, "WEBPVP8", 7);
+	if (data.size() >= 3 && data[0] == 'P' && std::strchr("1234567Ff", data[1]) &&
+		data[1] && data[2] && std::strchr(" \t\r\n\v\f#", data[2]))
+		return true;
+
+	return starts("\xff\xd8\xff", 3) || starts("\x89PNG\r\n\x1a\n", 8) ||
+		starts("BM", 2) || starts("II*\0", 4) || starts("MM\0*", 4) ||
+		starts("II+\0", 4) || starts("MM\0+", 4) ||
+		starts("\0\0\0\x0c" "jP  \r\n\x87\n", 12) || starts("\xff\x4f\xff\x51", 4) ||
+		starts("\x59\xa6\x6a\x95", 4) || starts("\x76\x2f\x31\x01", 4) ||
+		starts("#?RADIANCE", 10) || starts("#?RGBE", 6) || isHeifBuffer(data);
+}
+
+static bool readImageFileW(const wstring &filename, vector<uchar> &data)
 {
 #ifdef _WIN32
-	FILE *file = _wfopen(filename.c_str(), L"rb");
+	unique_ptr<FILE, decltype(&fclose)> file(_wfopen(filename.c_str(), L"rb"), fclose);
 #else
-	string filenameA = narrowAscii(filename);
-	FILE *file = fopen(filenameA.c_str(), "rb");
+	unique_ptr<FILE, decltype(&fclose)> file(fopen(narrowAscii(filename).c_str(), "rb"), fclose);
 #endif
-	if (file == NULL)
+	if (!file)
 		return false;
+
+	constexpr size_t probeBytes = 4096;
+	data.resize(probeBytes);
+	data.resize(fread(data.data(), 1, probeBytes, file.get()));
+	if (ferror(file.get()) || !hasImageSignature(data))
+		return false;
+	if (data.size() < probeBytes)
+		return true;
 
 #ifdef _WIN32
-	if (_fseeki64(file, 0, SEEK_END) != 0) {
-		fclose(file);
-		return false;
-	}
-
-	__int64 fileSize = _ftelli64(file);
+	if (_fseeki64(file.get(), 0, SEEK_END) != 0) return false;
+	const auto size = _ftelli64(file.get());
+	if (_fseeki64(file.get(), probeBytes, SEEK_SET) != 0) return false;
 #else
-	if (fseek(file, 0, SEEK_END) != 0) {
-		fclose(file);
-		return false;
-	}
-
-	long fileSize = ftell(file);
+	if (fseek(file.get(), 0, SEEK_END) != 0) return false;
+	const auto size = ftell(file.get());
+	if (fseek(file.get(), probeBytes, SEEK_SET) != 0) return false;
 #endif
-	if (fileSize <= 0) {
-		fclose(file);
+	if (size < static_cast<decltype(size)>(probeBytes) || size > (std::numeric_limits<int>::max)())
 		return false;
-	}
 
-#ifdef _WIN32
-	if (_fseeki64(file, 0, SEEK_SET) != 0) {
-#else
-	if (fseek(file, 0, SEEK_SET) != 0) {
-#endif
-		fclose(file);
-		return false;
-	}
-
-	data.resize(static_cast<size_t>(fileSize));
-	size_t readSize = fread(&data[0], sizeof(uchar), data.size(), file);
-	fclose(file);
-
-	return readSize == data.size();
+	data.resize(static_cast<size_t>(size));
+	const size_t remaining = data.size() - probeBytes;
+	return fread(data.data() + probeBytes, 1, remaining, file.get()) == remaining;
 }
 
 static bool writeFileW(const wstring &filename, const vector<uchar> &data)
@@ -156,7 +168,7 @@ bool matRead(const string &filename, Mat &M)
 Mat imreadW(const wstring &filename, int flags)
 {
 	vector<uchar> data;
-	if (!readFileW(filename, data))
+	if (!readImageFileW(filename, data))
 		return Mat();
 
 	Mat image = imdecode(data, flags);
