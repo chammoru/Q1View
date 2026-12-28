@@ -81,7 +81,8 @@ public:
 
 	virtual inline bool LoadOrigBuf(CViewerDoc *pDoc, BYTE *buf)
 	{
-		if (pDoc->mCurFrameID != mNextFrame) {
+		const bool seekEnd = pDoc->mCurFrameID == mFrames - 1 && pDoc->mCurFrameID > 0;
+		if (!seekEnd && pDoc->mCurFrameID != mNextFrame) {
 			bool ok = mVidCap.set(cv::CAP_PROP_POS_FRAMES, pDoc->mCurFrameID);
 			if (!ok)
 				return false;
@@ -92,7 +93,8 @@ public:
 			QSWAP(w, h);
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
-		bool ok = mVidCap.read(matTemp) && !matTemp.empty() &&
+		bool ok = (seekEnd ? q1::readLastVideoFrame(mVidCap, matTemp, mFrames) :
+			mVidCap.read(matTemp)) && !matTemp.empty() &&
 			matTemp.cols == w && matTemp.rows == h && matTemp.type() == CV_8UC3;
 		if (!ok) {
 			mNextFrame = -1;
@@ -110,6 +112,10 @@ public:
 			});
 		}
 
+		if (seekEnd) {
+			pDoc->mFrames = mFrames;
+			pDoc->mCurFrameID = mFrames - 1;
+		}
 		mNextFrame = pDoc->mCurFrameID + 1;
 
 		return true;
@@ -144,6 +150,10 @@ public:
 	}
 
 	virtual bool isVideo() const override { return true; }
+	void EndPlayback(long count) override {
+		if (count > 0 && count < mFrames) mFrames = count;
+		mNextFrame = -1;
+	}
 	virtual bool usesHlgToneMapping() const override { return mToneMapHlg; }
 
 	virtual inline void Stop()

@@ -197,7 +197,12 @@ bool CComparatorDoc::ReadSource4View(ComparatorPane *pane)
 		return false;
 	}
 
-	if (!pane->FillSceneBuf(pane->origBuf))
+	const bool loaded = pane->FillSceneBuf(pane->origBuf);
+	if (auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc)) {
+		pane->frames = QMAX(video->GetFrameNum(), 1);
+		if (loaded) pane->curFrameID = video->GetNextFrameID() - 1;
+	}
+	if (!loaded)
 		return false;
 
 	BYTE *y = pane->origBuf;

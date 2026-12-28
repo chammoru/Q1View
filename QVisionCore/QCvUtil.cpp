@@ -208,6 +208,31 @@ bool openVideoCaptureW(VideoCapture &capture, const wstring &filename)
 	return capture.open(filenameUtf8) && capture.isOpened();
 }
 
+// FFmpeg converts frame indices to timestamps using average FPS. On VFR
+// inputs even a successful seek can land before or beyond the final frame.
+bool readLastVideoFrame(VideoCapture& capture, Mat& frame, long& count)
+{
+	if (count <= 0) return false;
+	for (long span = 32;;) {
+		const long start = count > span ? count - span : 0;
+		if (capture.set(CAP_PROP_POS_FRAMES, start)) {
+			Mat current, last;
+			long decoded = 0;
+			while (capture.read(current)) {
+				std::swap(last, current);
+				++decoded;
+			}
+			if (decoded) {
+				if (!start) count = decoded;
+				last.copyTo(frame);
+				return true;
+			}
+		}
+		if (!start) return false;
+		span = span > count / 2 ? count : span * 2;
+	}
+}
+
 double calIoU(const Vec4i &bb, const Vec4i &bbgt)
 {
 	int bi[4];

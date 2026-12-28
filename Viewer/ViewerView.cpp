@@ -1350,6 +1350,10 @@ void CViewerView::OnDraw(CDC *pDC)
 	if (ok && (bi.addr != mStableRgbBufferInfo.addr || bi.ID != mStableRgbBufferInfo.ID)) {
 		mStaticScaleValid = false;
 		if (bi.ID == MSG_QUIT) {
+			if (pDoc->mFrmSrc && pDoc->mFrmSrc->isVideo()) {
+				pDoc->mFrames = mStableRgbBufferInfo.ID + 1;
+				pDoc->mFrmSrc->EndPlayback(pDoc->mFrames);
+			}
 			KillPlayTimerSafe();
 			pDoc->RefreshNativePixelSource();
 		} else {
@@ -1361,6 +1365,10 @@ void CViewerView::OnDraw(CDC *pDC)
 				PrintPlaySpeed(pDoc->mFps);
 
 			stopAfterPresent = mPlaybackEndPending;
+			if (stopAfterPresent && pDoc->mFrmSrc && pDoc->mFrmSrc->isVideo()) {
+				pDoc->mFrames = bi.ID + 1;
+				pDoc->mFrmSrc->EndPlayback(pDoc->mFrames);
+			}
 			mPlaybackEndPending = false;
 		}
 	}
@@ -1694,7 +1702,7 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 			pMainFrm->BroadcastSyncInput(input);
 		}
 
-		if (wasPlaying)
+		if (wasPlaying && frameID < frameMax)
 			SetPlayTimer(pDoc);
 	} else {
 		SetCapture();

@@ -3,8 +3,8 @@
   <ImportGroup Label="PropertySheets" />
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
-    <Q1ViewOpenCvVersion Condition="'$(Q1ViewOpenCvVersion)' == ''">4.3.0</Q1ViewOpenCvVersion>
-    <Q1ViewOpenCvToolset Condition="'$(Q1ViewOpenCvToolset)' == ''">v142</Q1ViewOpenCvToolset>
+    <Q1ViewOpenCvVersion Condition="'$(Q1ViewOpenCvVersion)' == ''">4.14.0</Q1ViewOpenCvVersion>
+    <Q1ViewOpenCvToolset Condition="'$(Q1ViewOpenCvToolset)' == ''">v143</Q1ViewOpenCvToolset>
     <Q1ViewOpenCvAssetName Condition="'$(Q1ViewOpenCvAssetName)' == ''">Q1View-opencv-$(Q1ViewOpenCvVersion)-msvc-$(Q1ViewOpenCvToolset)-x64-static-mt.zip</Q1ViewOpenCvAssetName>
     <Q1ViewOpenCvReleaseTag Condition="'$(Q1ViewOpenCvReleaseTag)' == ''">deps-opencv-$(Q1ViewOpenCvVersion)-msvc-$(Q1ViewOpenCvToolset)-x64-static-mt</Q1ViewOpenCvReleaseTag>
     <Q1ViewOpenCvArchiveUrl Condition="'$(Q1VIEW_OPENCV_URL)' != ''">$(Q1VIEW_OPENCV_URL)</Q1ViewOpenCvArchiveUrl>
@@ -13,10 +13,10 @@
     <Q1ViewOpenCvSha256 Condition="'$(Q1VIEW_OPENCV_SHA256)' != ''">$(Q1VIEW_OPENCV_SHA256)</Q1ViewOpenCvSha256>
     <Q1ViewOpenCvInstallRoot Condition="'$(Q1VIEW_OPENCV_ROOT)' != ''">$(Q1VIEW_OPENCV_ROOT)</Q1ViewOpenCvInstallRoot>
     <Q1ViewOpenCvInstallRoot Condition="'$(Q1ViewOpenCvInstallRoot)' == ''">$(MSBuildThisFileDirectory).deps\opencv-$(Q1ViewOpenCvVersion)-msvc-$(Q1ViewOpenCvToolset)-x64-static-mt</Q1ViewOpenCvInstallRoot>
-    <Q1ViewOpenCvBinaryPrefix Condition="'$(Q1ViewOpenCvBinaryPrefix)' == ''">x64\vc16</Q1ViewOpenCvBinaryPrefix>
+    <Q1ViewOpenCvBinaryPrefix Condition="'$(Q1ViewOpenCvBinaryPrefix)' == ''">x64\vc17</Q1ViewOpenCvBinaryPrefix>
     <Q1ViewOpenCvLibDir>$(Q1ViewOpenCvInstallRoot)\$(Q1ViewOpenCvBinaryPrefix)\staticlib</Q1ViewOpenCvLibDir>
     <Q1ViewOpenCvBinDir>$(Q1ViewOpenCvInstallRoot)\$(Q1ViewOpenCvBinaryPrefix)\bin</Q1ViewOpenCvBinDir>
-    <Q1ViewOpenCvCoreLib>$(Q1ViewOpenCvLibDir)\opencv_core430.lib</Q1ViewOpenCvCoreLib>
+    <Q1ViewOpenCvCoreLib>$(Q1ViewOpenCvLibDir)\opencv_core4140.lib</Q1ViewOpenCvCoreLib>
     <Q1ViewOpenCvStamp>$(Q1ViewOpenCvInstallRoot)\q1view-opencv-$(Configuration).stamp</Q1ViewOpenCvStamp>
   </PropertyGroup>
   <Target Name="Q1ViewEnsureOpenCvDependency"
@@ -27,8 +27,8 @@
   </Target>
   <Target Name="Q1ViewCopyOpenCvRuntime"
           AfterTargets="Build"
-          Condition="'$(Platform)' == 'x64' and Exists('$(Q1ViewOpenCvBinDir)\opencv_videoio_ffmpeg430_64.dll')">
-    <Copy SourceFiles="$(Q1ViewOpenCvBinDir)\opencv_videoio_ffmpeg430_64.dll"
+          Condition="'$(Platform)' == 'x64' and Exists('$(Q1ViewOpenCvBinDir)\opencv_videoio_ffmpeg4140_64.dll')">
+    <Copy SourceFiles="$(Q1ViewOpenCvBinDir)\opencv_videoio_ffmpeg4140_64.dll"
           DestinationFolder="$(OutDir)"
           SkipUnchangedFiles="true" />
   </Target>
@@ -38,7 +38,7 @@
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(Q1ViewOpenCvLibDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>opencv_imgproc430.lib;opencv_core430.lib;opencv_videoio430.lib;opencv_highgui430.lib;opencv_imgcodecs430.lib;zlib.lib;libtiff.lib;libpng.lib;libjasper.lib;libwebp.lib;IlmImf.lib;ComCtl32.lib;Vfw32.lib;ippicvmt.lib;ippiw.lib;ittnotify.lib;libjpeg-turbo.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>opencv_imgproc4140.lib;opencv_core4140.lib;opencv_videoio4140.lib;opencv_highgui4140.lib;opencv_imgcodecs4140.lib;zlib.lib;libtiff.lib;libpng.lib;libopenjp2.lib;libwebp.lib;IlmImf.lib;ComCtl32.lib;Vfw32.lib;ipphal.lib;ippicvmt.lib;ippiw.lib;ittnotify.lib;libjpeg-turbo.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup />

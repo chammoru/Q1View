@@ -28,13 +28,16 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mSrcH = static_cast<int>(mVidCap.get(cv::CAP_PROP_FRAME_HEIGHT));
 	mDstW = dstW;
 	mDstH = dstH;
+	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
+	mNext = 0;
+	mSeekEnd = false;
 
 	return true;
 }
 
 int VidCapFrmSrc::GetFrameNum()
 {
-	return static_cast<long>(mVidCap.get(cv::CAP_PROP_FRAME_COUNT));
+	return mFrames;
 }
 
 void VidCapFrmSrc::Release()
@@ -79,36 +82,35 @@ bool VidCapFrmSrc::IsAvailable()
 
 bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 {
-	if (mSrcW != mDstW || mSrcH != mDstH) {
-		Mat matSrcTemp(mSrcH, mSrcW, CV_8UC3);
-		mVidCap >> matSrcTemp;
-		Mat matDstTemp(mDstH, mDstW, CV_8UC3, origBuf, mDstW * (size_t)QIMG_DST_RGB_BYTES);
-		resize(matSrcTemp, matDstTemp, Size(mDstW, mDstH));
-		matSrcTemp.release();
-		memcpy(origBuf, matDstTemp.ptr(), matDstTemp.total() * matDstTemp.elemSize());
-		matDstTemp.release();
-	} else {
-		Mat matSrcTemp(mSrcH, mSrcW, CV_8UC3, origBuf, mSrcW * (size_t)QIMG_DST_RGB_BYTES);
-		mVidCap >> matSrcTemp;
-		matSrcTemp.release();
+	Mat dst(mDstH, mDstW, CV_8UC3, origBuf);
+	Mat src;
+	if (mSeekEnd) {
+		mSeekEnd = false;
+		if (!q1::readLastVideoFrame(mVidCap, src, mFrames)) return false;
+		mNext = mFrames - 1;
+	} else if (!mVidCap.read(src) || src.empty()) {
+		if (mNext > 0 && mNext < mFrames) mFrames = mNext;
+		return false;
 	}
-
+	if (src.type() != CV_8UC3) return false;
+	if (src.size() != dst.size()) resize(src, dst, dst.size());
+	else src.copyTo(dst);
+	++mNext;
 	return true;
 }
 
 long VidCapFrmSrc::GetNextFrameID()
 {
-	return static_cast<long>(mVidCap.get(cv::CAP_PROP_POS_FRAMES));
+	return mNext;
 }
 
 bool VidCapFrmSrc::SetNextFrameID(long frameID)
 {
-	bool ok = mVidCap.set(cv::CAP_PROP_POS_FRAMES, frameID);
-	if (!ok) {
-		LOGWRN("failed to mVidCap.set with frameID[%d]", frameID);
-		return false;
-	}
-
+	if (frameID < 0 || (mFrames > 0 && frameID >= mFrames)) return false;
+	if (frameID == mNext) return true;
+	mSeekEnd = frameID == mFrames - 1;
+	if (!mSeekEnd && !mVidCap.set(CAP_PROP_POS_FRAMES, frameID)) return false;
+	mNext = frameID;
 	return true;
 }
 

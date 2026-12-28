@@ -97,10 +97,8 @@ msbuild Comparator\Comparator.sln /m /restore /p:Configuration=Release /p:Platfo
 ```
 
 Normal builds restore prebuilt OpenCV and libheif dependency archives into
-`.deps`. The project files target MSVC v143. The bundled OpenCV archive name
-still includes `v142` because that is the prebuilt dependency package currently
-published for Q1View; it remains ABI-compatible with the VS2022 toolset used by
-the app projects. Dedicated GitHub Actions workflows create updated dependency
+`.deps`. OpenCV 4.14.0 uses MSVC v143, static CRT, and the software FFmpeg
+backend (`opencv_videoio_ffmpeg4140_64.dll`). Dedicated GitHub Actions workflows create updated dependency
 archives when dependency versions or toolsets change.
 
 ## Core Regression Tests

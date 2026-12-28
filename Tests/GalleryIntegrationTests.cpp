@@ -1610,6 +1610,55 @@ struct GalleryIntegrationTests {
     }
 
     void ImageProbeTests() {
+        // Audio stream 0, H.264 stream 1: 10 frames at 30 Hz followed by 10 at 6 Hz.
+        cv::VideoCapture capture;
+        Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\audio-first-vfr.mp4"), "open VFR fixture");
+        long frames = static_cast<long>(capture.get(cv::CAP_PROP_FRAME_COUNT));
+        cv::Mat decoded, expected, last;
+        int received = 0;
+        while (capture.read(decoded)) {
+            decoded.copyTo(expected);
+            ++received;
+        }
+        Require(received == 20 && frames == received, "VFR video count excludes audio packets");
+        Require(q1::readLastVideoFrame(capture, last, frames) && cv::norm(last, expected, cv::NORM_INF) == 0,
+            "VFR last seek matches sequential pixels");
+        frames += 3;
+        Require(q1::readLastVideoFrame(capture, last, frames) && frames == received,
+            "early EOF corrects overstated frame count");
+        if (GetEnvironmentVariableW(L"Q1VIEW_PROBE_ONLY", nullptr, 0)) {
+            struct RestoreAutoplay {
+                bool enabled = theApp.IsVideoAutoplayEnabled();
+                ~RestoreAutoplay() { theApp.SetVideoAutoplayEnabled(enabled); }
+            } restoreAutoplay;
+            theApp.SetVideoAutoplayEnabled(false);
+            auto doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\audio-first-vfr.mp4"));
+            Require(doc && doc->mFrames == 20, "Viewer opens all VFR frames");
+            auto frame = static_cast<CMainFrame*>(AfxGetMainWnd());
+            auto view = static_cast<CViewerView*>(frame->GetActiveView());
+            Pump(.2);
+            auto atEnd = [&] {
+                return doc->mCurFrameID == 19 && !memcmp(doc->mOrigBuf, expected.data, expected.total()*3);
+            };
+            view->SendMessage(WM_KEYDOWN, VK_END, 0);
+            Pump(.1);
+            Require(atEnd(), "Viewer End displays the actual last VFR frame");
+            view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
+            Pump(.1);
+            Require(doc->mCurFrameID == 0 && !view->mRcProgress.IsRectEmpty(), "Viewer rewinds VFR");
+            const auto track = view->mRcProgress;
+            view->SendMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(track.right-1, track.CenterPoint().y));
+            Pump(.1);
+            Require(atEnd(), "Viewer progress endpoint displays the last VFR frame");
+            view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
+            Pump(.1);
+            doc->mFrames = 23;
+            view->SetPlayTimer(doc);
+            for (int i = 0; i < 100 && view->mIsPlaying; ++i) Pump(.05);
+            Require(!view->mIsPlaying && doc->mFrames == 20 && doc->mCurFrameID == 19,
+                "early playback EOF aligns the progress range and duration with the last frame");
+        }
+
         std::vector<uchar> movie = {
             0,0,0,20, 'f','t','y','p', 'i','s','o','m', 'a','v','i','f', 'm','p','4','2',
             0,0,0,12, 'm','d','a','t', 'h','e','i','c'
