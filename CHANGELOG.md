@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+---
+
+## [2.8.7] — 2026-12-29
+
 ### Fixed
 
 - Windows Viewer and Comparator: update software video decoding to OpenCV 4.14.0 and correct last-frame navigation for variable-frame-rate video, including clips with audio before video.
@@ -591,7 +595,8 @@ Native display checks passed at 100–175%; 200% layout/font calculations passed
 
 ---
 
-[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.6...HEAD
+[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.7...HEAD
+[2.8.7]: https://github.com/chammoru/Q1View/compare/v2.8.6...v2.8.7
 [2.8.6]: https://github.com/chammoru/Q1View/compare/v2.8.5...v2.8.6
 [2.8.5]: https://github.com/chammoru/Q1View/compare/v2.8.4...v2.8.5
 [2.8.4]: https://github.com/chammoru/Q1View/compare/v2.8.3...v2.8.4
