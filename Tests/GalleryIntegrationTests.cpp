@@ -1627,6 +1627,10 @@ struct GalleryIntegrationTests {
         Require(q1::readLastVideoFrame(capture, last, frames) && frames == received,
             "early EOF corrects overstated frame count");
         if (GetEnvironmentVariableW(L"Q1VIEW_PROBE_ONLY", nullptr, 0)) {
+            struct RestoreAutoplay {
+                bool enabled = theApp.IsVideoAutoplayEnabled();
+                ~RestoreAutoplay() { theApp.SetVideoAutoplayEnabled(enabled); }
+            } restoreAutoplay;
             theApp.SetVideoAutoplayEnabled(false);
             auto doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\audio-first-vfr.mp4"));
             Require(doc && doc->mFrames == 20, "Viewer opens all VFR frames");
