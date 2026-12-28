@@ -24,5 +24,8 @@ public:
 
 private:
 	cv::VideoCapture mVidCap;
+	long mFrames = 0;
+	long mNext = 0;
+	bool mSeekEnd = false;
 	int mSrcW, mSrcH, mDstW, mDstH;
 };

@@ -1,7 +1,7 @@
 param(
-    [string]$Version = "4.3.0",
+    [string]$Version = "4.14.0",
 
-    [string]$Toolset = "v142",
+    [string]$Toolset = "v143",
 
     [Parameter(Mandatory = $true)]
     [string]$InstallRoot,
@@ -16,7 +16,7 @@ param(
 
     [string]$Platform = "x64",
 
-    [string]$BinaryPrefix = "x64\vc16"
+    [string]$BinaryPrefix = "x64\vc17"
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,7 +35,7 @@ function Test-OpenCvInstall {
 
     $libSuffix = if ($Config -eq "Debug") { "d" } else { "" }
     $headerPath = Join-Path $Root "include\opencv2\core.hpp"
-    $coreLibPath = Join-Path $Root "$BinPrefix\staticlib\opencv_core430$libSuffix.lib"
+    $coreLibPath = Join-Path $Root "$BinPrefix\staticlib\opencv_core4140$libSuffix.lib"
     $stampPath = Join-Path $Root "q1view-opencv-$Config.stamp"
 
     return (Test-Path $headerPath) -and (Test-Path $coreLibPath) -and (Test-Path $stampPath)

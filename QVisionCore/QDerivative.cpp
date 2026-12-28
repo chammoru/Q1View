@@ -69,12 +69,12 @@ void gradient(const Mat &src, Mat &Gx, Mat &Gy, int ddepth, int diffType)
 	Mat kernelX, kernelY;
 	Point anchor;
 	if (diffType == QCV_DIFF_CENTRAL) {
-		kernelX = (Mat_<float>(1, 3) << -1.f, 0.f, 1.f);
-		kernelY = (Mat_<float>(3, 1) << -1.f, 0.f, 1.f);
+		kernelX = Mat_<float>({1, 3}, {-1.f, 0.f, 1.f});
+		kernelY = Mat_<float>({3, 1}, {-1.f, 0.f, 1.f});
 		anchor = Point(-1, -1);
 	} else { // QCV_DIFF_FORWARD
-		kernelX = (Mat_<float>(1, 2) << -1.f, 1.f);
-		kernelY = (Mat_<float>(2, 1) << -1.f, 1.f);
+		kernelX = Mat_<float>({1, 2}, {-1.f, 1.f});
+		kernelY = Mat_<float>({2, 1}, {-1.f, 1.f});
 		anchor = Point(0, 0);
 	}
 
@@ -102,8 +102,8 @@ Mat laplacian(const Mat &Gx, const Mat &Gy, int ddepth)
 	int cn = CV_MAT_CN(Gx.type());
 	int dtype = CV_MAKE_TYPE(ddepth, cn);
 	Mat Gxx, Gyy;
-	const Mat kernelX = (Mat_<float>(1, 2) << -1.f, 1.f);
-	const Mat kernelY = (Mat_<float>(2, 1) << -1.f, 1.f);
+	const Mat kernelX = Mat_<float>({1, 2}, {-1.f, 1.f});
+	const Mat kernelY = Mat_<float>({2, 1}, {-1.f, 1.f});
 	filter2D(Gx, Gxx, ddepth, kernelX, Point(-1, -1), 0, BORDER_REFLECT); // backward
 	filter2D(Gy, Gyy, ddepth, kernelY, Point(-1, -1), 0, BORDER_REFLECT); // backward
 	return Gxx + Gyy;

@@ -331,6 +331,18 @@ int RunComparerTypographyTests() {
 		Check(doc != nullptr, "real Comparer document created");
 		doc->SelectMetric(METRIC_PSNR_IDX);
 		if (sequenceOnly) {
+			VidCapFrmSrc video(&doc->mPane[0]);
+			Check(video.Open(L"Tests\\fixtures\\audio-first-vfr.mp4", nullptr, 96,64,96,64), "open audio-first VFR");
+			std::vector<BYTE> videoPixels(96*64*3), last;
+			int received = 0;
+			while (video.FillSceneBuf(videoPixels.data())) {
+				last = videoPixels;
+				++received;
+			}
+			Check(received == 20 && video.GetFrameNum() == received, "Comparer receives all VFR frames");
+			Check(video.SetNextFrameID(19) && video.FillSceneBuf(videoPixels.data()) && videoPixels == last,
+				"Comparer seeks to actual VFR last frame");
+			video.Release();
 			frame->ChangeNumOfViews(2);
 			wchar_t temp[MAX_PATH];
 			GetTempPathW(MAX_PATH, temp);

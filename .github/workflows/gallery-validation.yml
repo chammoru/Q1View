@@ -99,6 +99,14 @@ jobs:
         run: |
           msbuild Viewer/Viewer.sln /m /restore /p:Configuration=Release /p:Platform=x64 /p:Q1ViewGalleryTests=true
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Video endpoints and image signatures
+        run: |
+          $env:Q1VIEW_PROBE_ONLY = '1'
+          $env:Q1VIEW_GALLERY_TEST_REPORT = "$env:RUNNER_TEMP/video-endpoints.txt"
+          $test = Start-Process ./Viewer/x64/Release/Viewer.exe -PassThru -WindowStyle Hidden
+          if (-not $test.WaitForExit(60000)) { throw 'Video endpoint test timed out' }
+          Get-Content $env:Q1VIEW_GALLERY_TEST_REPORT
+          if ($test.ExitCode -ne 0) { throw 'Video endpoint test failed' }
       - name: Viewer close paths after back buffer recreation
         timeout-minutes: 2
         run: |

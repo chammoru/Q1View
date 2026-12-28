@@ -22,6 +22,7 @@ public:
 	virtual void Release() = 0;
 	inline bool isFixed() { return mFixedResolution; }
 	virtual bool isVideo() const { return false; }
+	virtual void EndPlayback(long) {}
 	virtual bool usesHlgToneMapping() const { return false; }
 	virtual const q1view::RawFrameLayout* RawLayout() const { return nullptr; }
 

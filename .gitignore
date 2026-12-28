@@ -35,8 +35,8 @@ bld/
 .vs/
 .deps/
 dist/
-opencv-4.3.0/
-opencv-4.3.0-build/
+opencv-4.14.0/
+opencv-4.14.0-build/
 build-qt/
 build/qt-*/
 

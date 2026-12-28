@@ -1,7 +1,7 @@
 param(
-    [string]$Version = "4.3.0",
+    [string]$Version = "4.14.0",
 
-    [string]$Toolset = "v142",
+    [string]$Toolset = "v143",
 
     [string]$SourceRoot = "",
 
@@ -71,7 +71,7 @@ function Test-InstalledConfiguration {
 
     $libSuffix = if ($Config -eq "Debug") { "d" } else { "" }
     $headerPath = Join-Path $Root "include\opencv2\core.hpp"
-    $coreLibPath = Join-Path $Root "$BinPrefix\staticlib\opencv_core430$libSuffix.lib"
+    $coreLibPath = Join-Path $Root "$BinPrefix\staticlib\opencv_core4140$libSuffix.lib"
 
     return (Test-Path $headerPath) -and (Test-Path $coreLibPath)
 }
@@ -125,7 +125,7 @@ $sourceRootPath = [System.IO.Path]::GetFullPath($SourceRoot)
 $buildRootPath = [System.IO.Path]::GetFullPath($BuildRoot)
 $installRootPath = [System.IO.Path]::GetFullPath($InstallRoot)
 $platformName = if ($Platform -eq "x64") { "x64" } else { $Platform }
-$binaryPrefix = "$platformName\vc16"
+$binaryPrefix = "$platformName\vc17"
 
 $depsRoot = Join-Path $repoRoot ".deps"
 New-Item -ItemType Directory -Force $depsRoot | Out-Null
@@ -184,7 +184,7 @@ if (-not (Test-Path $configureStamp)) {
         "-A", $platformName,
         "-T", $Toolset,
         "-DOpenCV_ARCH=$platformName",
-        "-DOpenCV_RUNTIME=vc16",
+        "-DOpenCV_RUNTIME=vc17",
         "-DCMAKE_INSTALL_PREFIX=$installRootPath",
         "-DCMAKE_CXX_STANDARD:STRING=14",
         "-DCMAKE_CXX_STANDARD_REQUIRED:BOOL=ON",
@@ -220,10 +220,6 @@ foreach ($configuration in $Configurations) {
     Write-Host "Building and installing OpenCV $Version ($configuration|$platformName)"
     $buildTargets = @(
         "ade",
-        "opencv_core",
-        "opencv_imgproc",
-        "opencv_imgcodecs",
-        "opencv_videoio",
         "opencv_highgui"
     )
     $buildArguments = @(
@@ -248,7 +244,15 @@ foreach ($configuration in $Configurations) {
     "OpenCV $Version $configuration $platformName $Toolset static-crt" | Out-File -LiteralPath $stampPath -Encoding ascii
 }
 
-$ffmpegDllPath = Join-Path $installRootPath "$binaryPrefix\bin\opencv_videoio_ffmpeg430_64.dll"
+$ffmpegDllPath = Join-Path $installRootPath "$binaryPrefix\bin\opencv_videoio_ffmpeg4140_64.dll"
 if (-not (Test-Path $ffmpegDllPath)) {
-    Write-Warning "OpenCV FFmpeg DLL was not found at $ffmpegDllPath"
+    throw "OpenCV FFmpeg DLL was not found at $ffmpegDllPath"
+}
+
+# Let MSVC detect UTF-8 even when the consuming project uses a legacy code page.
+$utf8 = [Text.UTF8Encoding]::new($true, $true)
+foreach ($name in 'core.hpp', 'imgcodecs.hpp') {
+    $header = Join-Path $installRootPath "include/opencv2/$name"
+    $content = [IO.File]::ReadAllText($header, $utf8)
+    [IO.File]::WriteAllText($header, $content, $utf8)
 }

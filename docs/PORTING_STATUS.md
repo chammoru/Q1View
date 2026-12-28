@@ -32,7 +32,7 @@ Release `v1.0.7` was created successfully:
 - Assets:
   - `Viewer.exe`
   - `Comparer.exe`
-  - `opencv_videoio_ffmpeg430_64.dll`
+  - `opencv_videoio_ffmpeg4140_64.dll`
   - `Q1View-windows-x64.zip`
 
 ### Cross-platform Core

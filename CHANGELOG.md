@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows Viewer and Comparator: update software video decoding to OpenCV 4.14.0 and correct last-frame navigation for variable-frame-rate video, including clips with audio before video.
+
 ---
 
 ## [2.8.6] — 2026-12-28

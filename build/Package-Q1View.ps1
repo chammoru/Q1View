@@ -76,10 +76,15 @@ foreach ($runtimeDir in @($viewerDir, $comparerDir)) {
 
 $runtimeDlls |
     Sort-Object Name -Unique |
-    Where-Object { $ExcludedDllNames -notcontains $_.Name } |
+    Where-Object { $ExcludedDllNames -notcontains $_.Name -and
+        ($_.Name -notlike 'opencv_videoio_ffmpeg*.dll' -or $_.Name -eq 'opencv_videoio_ffmpeg4140_64.dll') } |
     ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $outputPath -Force
     }
+
+if (-not (Test-Path (Join-Path $outputPath 'opencv_videoio_ffmpeg4140_64.dll'))) {
+    throw 'Missing OpenCV 4.14.0 FFmpeg runtime'
+}
 
 foreach ($docFile in @("LICENSE", "README.md")) {
     $source = Join-Path $repoRoot $docFile
