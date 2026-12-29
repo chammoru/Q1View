@@ -52,11 +52,36 @@ bool expand(FileReader& file, Box box, std::vector<int64_t>& pts, bool compositi
 	}
 	return i == pts.size();
 }
+
+// stss numbers are one-based decode positions, not presentation ordinals.
+std::vector<int64_t> syncTimes(FileReader& file, Box table, const std::vector<int64_t>& pts)
+{
+	Box box;
+	unsigned char header[8];
+	if (!findBox(file, table, "stss", box) || !payload(file, box, header, 8) ||
+		ReadBe32(header) != 0) return {};
+	const auto count = ReadBe32(header + 4);
+	if (!count || count > pts.size() || 8 + 4ULL * count != box.End() - box.payload) return {};
+	std::vector<unsigned char> entries(size_t(count) * 4);
+	if (!file.Read(box.payload + 8, entries.data(), entries.size())) return {};
+	std::vector<int64_t> times;
+	times.reserve(count);
+	uint32_t previous = 0;
+	for (size_t pos = 0; pos < entries.size(); pos += 4) {
+		const auto sample = ReadBe32(entries.data() + pos);
+		if (sample <= previous || sample > pts.size()) return {};
+		times.push_back(pts[sample - 1]);
+		previous = sample;
+	}
+	std::sort(times.begin(), times.end());
+	return times;
+}
 }
 
 void VideoTimeline::open(const std::wstring& path, long count)
 {
 	milliseconds.clear();
+	syncMilliseconds.clear();
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
 	Box root, movie, track, media, handler, table, timing, offset, edit;
@@ -91,6 +116,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	std::vector<int64_t> pts(count);
 	if (!expand(file, timing, pts, false)) return;
 	if (findBox(file, table, "ctts", edit) && !expand(file, edit, pts, true)) return;
+	const auto sync = syncTimes(file, table, pts);
 	if (!std::is_sorted(pts.begin(), pts.end())) std::sort(pts.begin(), pts.end());
 	if (std::adjacent_find(pts.begin(), pts.end()) != pts.end()) return;
 	if (offset.size) {
@@ -101,6 +127,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	}
 	milliseconds.reserve(count);
 	for (auto t : pts) milliseconds.push_back((t - pts.front()) * 1000.0 / scale);
+	for (auto t : sync) syncMilliseconds.push_back((t - pts.front()) * 1000.0 / scale);
 }
 
 bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) const
@@ -112,18 +139,34 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 	if (!std::isfinite(fps) || fps <= 0) return false;
 	// POS_FRAMES is only a hint. Check the timestamp after grab, never
 	// the synthetic position returned immediately after set().
-	long hint = static_cast<long>((std::min)(double(milliseconds.size()-1), target * fps / 1000));
-	for (long back = 16;; back *= 2) {
-		if (cap.set(cv::CAP_PROP_POS_FRAMES, hint)) {
-			double prev = -1;
-			for (long step = 0; step <= 1024 && cap.grab(); ++step) {
-				const double t = cap.get(cv::CAP_PROP_POS_MSEC);
-				if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
-				if (std::abs(t - target) <= 0.0001)
-					return cap.retrieve(frame) && !frame.empty();
-				prev = t;
-			}
+	auto tryHint = [&](long hint) {
+		if (!cap.set(cv::CAP_PROP_POS_FRAMES, hint)) return false;
+		double prev = -1;
+		for (long step = 0; step <= 1024 && cap.grab(); ++step) {
+			const double t = cap.get(cv::CAP_PROP_POS_MSEC);
+			if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
+			if (std::abs(t - target) <= 0.0001)
+				return cap.retrieve(frame) && !frame.empty();
+			prev = t;
 		}
+		return false;
+	};
+	const double last = double(milliseconds.size() - 1);
+	auto key = std::upper_bound(syncMilliseconds.begin(), syncMilliseconds.end(), target);
+	long previous = -1;
+	for (int attempt = 0; attempt < 2 && key != syncMilliseconds.begin(); ++attempt) {
+		--key;
+		// OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
+		// Aim just past the sync timestamp so rounding won't select the prior GOP.
+		constexpr int seekPreroll = 16;
+		const long anchor = key == syncMilliseconds.begin() ? 0 :
+			static_cast<long>((std::min)(last, std::ceil(*key * fps / 1000) + seekPreroll + 1));
+		if (anchor != previous && tryHint(anchor)) return true;
+		previous = anchor;
+	}
+	long hint = static_cast<long>((std::min)(last, target * fps / 1000));
+	for (long back = 16;; back *= 2) {
+		if (hint != previous && tryHint(hint)) return true;
 		if (!hint || back > 512) return false;
 		hint = (std::max)(0L, hint - back);
 	}

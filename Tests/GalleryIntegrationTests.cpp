@@ -1609,7 +1609,35 @@ struct GalleryIntegrationTests {
         // playback and GPU recreation. These checks exercise live zoom labels.
     }
 
+    void IdleVideoTests(bool exhaustive) {
+        const wchar_t* path = L"Tests\\fixtures\\vfr-idle-middle.mp4";
+        q1::VideoTimeline timeline;
+        timeline.open(path, 7320);
+        cv::VideoCapture cap;
+        Require(timeline.indexed() && q1::openVideoCaptureW(cap, path), "index 60/1/60 Hz VFR recording");
+        std::vector<cv::Mat> reference;
+        cv::Mat frame;
+        while (cap.read(frame)) reference.push_back(frame.clone());
+        Require(reference.size() == 7320, "decode complete idle recording");
+        int failed = 0, wrong = 0, skipped = 0;
+        for (int i = 0; i < 7320; ++i) {
+            if (!exhaustive && i != 0 && i != 7319 && (i < 3599 || i > 3790)) continue;
+            if (!timeline.read(cap, frame, i)) {
+                ++failed;
+                fprintf(report, "seek failed: %d\n", i);
+                continue;
+            }
+            if (cv::norm(frame, reference[i], cv::NORM_INF) != 0) ++wrong;
+            if (i < 7319 && (!cap.read(frame) || cv::norm(frame, reference[i+1], cv::NORM_INF) != 0))
+                ++skipped;
+        }
+        fprintf(report, "Idle seek failures=%d wrong=%d skipped=%d\n", failed, wrong, skipped);
+        Require(!failed && !wrong && !skipped, "idle seeks match sequential pixels and successors");
+    }
+
     void ImageProbeTests() {
+        if (GetEnvironmentVariableW(L"Q1VIEW_PROBE_ONLY", nullptr, 0))
+            IdleVideoTests(GetEnvironmentVariableW(L"Q1VIEW_IDLE_ALL", nullptr, 0) != 0);
         struct UnreadableSeek : cv::VideoCapture {
             int attempts = 0;
             bool set(int, double) override { ++attempts; return true; }
@@ -1739,6 +1767,26 @@ struct GalleryIntegrationTests {
             };
             checkPlayback(L"Tests\\fixtures\\seek-vfr.mp4");
             checkPlayback(L"Tests\\fixtures\\seek-vfr-reverse.mp4");
+            doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-idle-middle.mp4"));
+            Pump(.2);
+            Require(doc && doc->SeekScene(3662) == 3662, "seek inside long idle GOP");
+            view->Invalidate(FALSE);
+            Pump(.1);
+            view->SendMessage(WM_KEYDOWN, VK_LEFT, 0);
+            Pump(.1);
+            Require(doc->mCurFrameID == 3661, "step back inside idle GOP");
+            view->SendMessage(WM_KEYDOWN, VK_RIGHT, 0);
+            Pump(.1);
+            Require(doc->mCurFrameID == 3662, "step forward inside idle GOP");
+            for (int pass = 0; pass < 2; ++pass) {
+                const long before = doc->mCurFrameID;
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Pump(.25);
+                Require(view->mIsPlaying && doc->mCurFrameID > before, "play inside idle GOP");
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Pump(.1);
+                Require(!view->mIsPlaying, "pause inside idle GOP");
+            }
         }
 
         std::vector<uchar> movie = {

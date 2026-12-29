@@ -1705,9 +1705,11 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 			input.command = VIEWER_SYNC_SEEK_FRAME;
 			input.first = frameID;
 			pMainFrm->BroadcastSyncInput(input);
-			if (wasPlaying && frameID < frameMax)
-				SetPlayTimer(pDoc);
 		}
+		// QueueScene restores the displayed ID on failure. Play repositions
+		// the decoder there before starting the worker.
+		if (wasPlaying && pDoc->mCurFrameID < frameMax)
+			SetPlayTimer(pDoc);
 	} else {
 		SetCapture();
 
@@ -2346,7 +2348,7 @@ void CViewerView::ApplySyncInput(const ViewerSyncInputState &input)
 		if (wasPlaying)
 			KillPlayTimerSafe();
 		result = pDoc->SeekScene(static_cast<int>(input.first));
-		if (wasPlaying && result >= 0 && result < pDoc->mFrames - 1)
+		if (wasPlaying && pDoc->mCurFrameID < pDoc->mFrames - 1)
 			SetPlayTimer(pDoc);
 		break;
 	}

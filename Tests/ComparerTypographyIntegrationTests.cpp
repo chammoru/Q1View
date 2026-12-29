@@ -343,6 +343,23 @@ int RunComparerTypographyTests() {
 			Check(video.SetNextFrameID(19) && video.FillSceneBuf(videoPixels.data()) && videoPixels == last,
 				"Comparer seeks to actual VFR last frame");
 			video.Release();
+			const wchar_t* idle = L"Tests\\fixtures\\vfr-idle-middle.mp4";
+			cv::VideoCapture sequential;
+			Check(video.Open(idle, nullptr, 96,64,96,64) && q1::openVideoCaptureW(sequential, idle),
+				"open long idle recording");
+			int nextOrdinal = 0;
+			for (int target : {3635, 3662, 3700, 3789}) {
+				Check(video.SetNextFrameID(target), "position Comparator in idle GOP");
+				for (int i = target; i <= target + 1; ++i) {
+					while (nextOrdinal <= i && sequential.grab()) ++nextOrdinal;
+					cv::Mat expected;
+					Check(nextOrdinal == i + 1 && sequential.retrieve(expected) && video.FillSceneBuf(videoPixels.data()) &&
+						cv::norm(expected, cv::Mat(64,96,CV_8UC3,videoPixels.data()), cv::NORM_INF) == 0,
+						"Comparator idle seek and successor match sequential pixels");
+				}
+			}
+			video.Release();
+			sequential.release();
 			frame->ChangeNumOfViews(2);
 			for (auto fixture : {L"Tests\\fixtures\\seek-vfr.mp4", L"Tests\\fixtures\\seek-vfr-reverse.mp4",
 				L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4"}) {
