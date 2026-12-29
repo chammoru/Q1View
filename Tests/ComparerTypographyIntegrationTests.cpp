@@ -344,7 +344,8 @@ int RunComparerTypographyTests() {
 				"Comparer seeks to actual VFR last frame");
 			video.Release();
 			frame->ChangeNumOfViews(2);
-			for (auto fixture : {L"Tests\\fixtures\\seek-vfr.mp4", L"Tests\\fixtures\\seek-vfr-reverse.mp4"}) {
+			for (auto fixture : {L"Tests\\fixtures\\seek-vfr.mp4", L"Tests\\fixtures\\seek-vfr-reverse.mp4",
+				L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4"}) {
 				wchar_t path[MAX_PATH];
 				const DWORD length = GetFullPathNameW(fixture, MAX_PATH, path, nullptr);
 				Check(length > 0 && length < MAX_PATH, "resolve VFR fixture for MFC recent files");
@@ -352,27 +353,28 @@ int RunComparerTypographyTests() {
 				std::vector<std::vector<BYTE>> reference;
 				while (video.FillSceneBuf(videoPixels.data())) reference.push_back(videoPixels);
 				video.Release();
-				Check(reference.size() == 90 && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
+				const int count = wcsstr(fixture, L"seek-") ? 90 : 390;
+				Check(reference.size() == size_t(count) && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
 				auto& pane = doc->mPane[0];
 				Check(pane.origSceneSize == videoPixels.size(), "VFR comparison uses source dimensions");
 				auto matches = [&](int i) {
-					return i < 90 && std::equal(reference[i].begin(), reference[i].end(), pane.origBuf);
+					return i < count && std::equal(reference[i].begin(), reference[i].end(), pane.origBuf);
 				};
-				for (int index : {45, 54, 72, 88, 0}) {
+				for (int index : {count/2, count-36, count-18, count-2, 0}) {
 					Check(doc->SetScenes(index) && pane.curFrameID == index &&
-						pane.ordinalKnown == (index == 0), "VFR seek distinguishes estimated and sequential IDs");
+						pane.ordinalKnown, "VFR indexed seek has a verified ordinal");
 					int actual = 0;
-					while (actual < 90 && !matches(actual)) ++actual;
-					Check(actual < 90 && (index || !actual), "VFR seek delivers decoded pixels");
+					while (actual < count && !matches(actual)) ++actual;
+					Check(actual == index, "VFR seek delivers requested pixels");
 					bool inOrder = true;
-					while (actual < 89 && inOrder) {
+					while (actual < count-1 && inOrder) {
 						++actual;
 						inOrder = doc->NextScenes() && matches(actual);
 					}
 					Check(inOrder, "VFR playback follows the sequential pixel order");
 					doc->NextScenes(); // Consume EOF if the counter is still short.
-					Check(actual == 89 && pane.frames == 90 && pane.curFrameID == 89 &&
-						matches(89) && !doc->NextScenes(), "VFR playback preserves total and reaches final pixels");
+					Check(actual == count-1 && pane.frames == count && pane.curFrameID == count-1 &&
+						matches(count-1) && !doc->NextScenes(), "VFR playback preserves total and reaches final pixels");
 				}
 				SQPane scan;
 				scan.origBuf = new BYTE[videoPixels.size()];

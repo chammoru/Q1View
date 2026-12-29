@@ -150,7 +150,7 @@ struct SQPane
 		if (ok) {
 			rgbValid = yuvValid = false;
 			auto* video = dynamic_cast<VidCapFrmSrc*>(frmSrc);
-			ordinalKnown = !video || video->FromStart();
+			ordinalKnown = !video || video->OrdinalKnown();
 			if (video) ++videoRevision;
 			// Lazy still-image advance can skip missing files or retain the anchor.
 			auto* image = dynamic_cast<MatFrmSrc*>(frmSrc);

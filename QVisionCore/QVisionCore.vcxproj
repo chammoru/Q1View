@@ -21,6 +21,7 @@
   <ItemGroup>
     <ClCompile Include="QHeifUtil.cpp" />
     <ClCompile Include="QCvUtil.cpp" />
+    <ClCompile Include="VideoTimeline.cpp" />
     <ClCompile Include="Q1UiFontWin.cpp" />
     <ClCompile Include="Q1UiAppearanceWin.cpp" />
     <ClCompile Include="QDerivative.cpp" />

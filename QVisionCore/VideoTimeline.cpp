@@ -1,0 +1,131 @@
+#include "QCvUtil.h"
+#include "Mp4Boxes.h"
+#include <algorithm>
+#include <cmath>
+
+namespace q1 {
+namespace {
+using namespace mp4;
+
+bool findBox(FileReader& file, Box parent, const char* type, Box& result)
+{
+	for (auto p = parent.payload; p < parent.End();) {
+		Box child;
+		if (!ReadBox(file, p, parent.End(), child)) return false;
+		if (child.type == FourCC(type[0], type[1], type[2], type[3])) {
+			result = child;
+			return true;
+		}
+		p = child.End();
+	}
+	return false;
+}
+
+bool payload(FileReader& file, Box box, unsigned char* buf, size_t n)
+{
+	return n <= box.End() - box.payload && file.Read(box.payload, buf, n);
+}
+
+// Expand run lengths only after validating them against the decoder count.
+bool expand(FileReader& file, Box box, std::vector<int64_t>& pts, bool composition)
+{
+	unsigned char header[8];
+	if (!payload(file, box, header, 8) || header[0] > (composition ? 1 : 0)) return false;
+	const auto runs = ReadBe32(header + 4);
+	if (!runs || runs > pts.size() || runs * 8ULL + 8 > box.End() - box.payload) return false;
+	std::vector<unsigned char> entries(size_t(runs) * 8);
+	if (!file.Read(box.payload + 8, entries.data(), entries.size())) return false;
+	size_t i = 0;
+	int64_t dts = 0;
+	for (size_t pos = 0; pos < entries.size(); pos += 8) {
+		auto n = ReadBe32(entries.data() + pos);
+		if (!n || n > pts.size() - i) return false;
+		int64_t value = ReadBe32(entries.data() + pos + 4);
+		if (header[0]) value = static_cast<int32_t>(value);
+		while (n--) {
+			if (composition) pts[i++] += value;
+			else {
+				pts[i++] = dts;
+				dts += value;
+			}
+		}
+	}
+	return i == pts.size();
+}
+}
+
+void VideoTimeline::open(const std::wstring& path, long count)
+{
+	milliseconds.clear();
+	if (count <= 1 || count > 4000000) return;
+	FileReader file(path);
+	Box root, movie, track, media, handler, table, timing, offset, edit;
+	root.size = file.Size();
+	if (!findBox(file, root, "moov", movie) || findBox(file, movie, "mvex", edit)) return;
+	unsigned char data[32];
+	bool found = false;
+	while (findBox(file, movie, "trak", track)) {
+		movie.payload = track.End();
+		Box candidate;
+		if (!findBox(file, track, "mdia", candidate) || !findBox(file, candidate, "hdlr", handler) ||
+			!payload(file, handler, data, 12)) return;
+		if (ReadBe32(data + 8) != FourCC('v','i','d','e')) continue;
+		if (found) return;
+		found = true;
+		media = candidate;
+		// OpenCV reports timestamps relative to stream start. A single
+		// normal-rate edit must not trim any of the indexed samples.
+		if (findBox(file, track, "edts", edit)) {
+			if (!findBox(file, edit, "elst", edit) || !payload(file, edit, data, 20) ||
+				data[0] > 1 || ReadBe32(data + 4) != 1) return;
+			if (data[0] && !payload(file, edit, data, 28)) return;
+			if (ReadBe32(data + (data[0] ? 24 : 16)) != 65536) return;
+			offset = edit;
+		}
+	}
+	if (!found || !findBox(file, media, "mdhd", timing) || !payload(file, timing, data, 24) ||
+		data[0] > 1) return;
+	const double scale = ReadBe32(data + (data[0] ? 20 : 12));
+	if (!scale || !findBox(file, media, "minf", table) || !findBox(file, table, "stbl", table) ||
+		!findBox(file, table, "stts", timing)) return;
+	std::vector<int64_t> pts(count);
+	if (!expand(file, timing, pts, false)) return;
+	if (findBox(file, table, "ctts", edit) && !expand(file, edit, pts, true)) return;
+	if (!std::is_sorted(pts.begin(), pts.end())) std::sort(pts.begin(), pts.end());
+	if (std::adjacent_find(pts.begin(), pts.end()) != pts.end()) return;
+	if (offset.size) {
+		if (!payload(file, offset, data, 16)) return;
+		if (data[0] && !payload(file, offset, data, 24)) return;
+		const auto start = data[0] ? ReadBe64(data + 16) : ReadBe32(data + 12);
+		if (pts.front() < 0 || start != static_cast<uint64_t>(pts.front())) return;
+	}
+	milliseconds.reserve(count);
+	for (auto t : pts) milliseconds.push_back((t - pts.front()) * 1000.0 / scale);
+}
+
+bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) const
+{
+	if (!indexed()) return readVideoFrameAt(cap, frame, index);
+	if (index < 0 || size_t(index) >= milliseconds.size()) return false;
+	const double target = milliseconds[index];
+	const double fps = cap.get(cv::CAP_PROP_FPS);
+	if (!std::isfinite(fps) || fps <= 0) return false;
+	// POS_FRAMES is only a hint. Check the timestamp after grab, never
+	// the synthetic position returned immediately after set().
+	long hint = static_cast<long>((std::min)(double(milliseconds.size()-1), target * fps / 1000));
+	for (long back = 16;; back *= 2) {
+		if (cap.set(cv::CAP_PROP_POS_FRAMES, hint)) {
+			double prev = -1;
+			for (long step = 0; step <= 1024 && cap.grab(); ++step) {
+				const double t = cap.get(cv::CAP_PROP_POS_MSEC);
+				if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
+				if (std::abs(t - target) <= 0.0001)
+					return cap.retrieve(frame) && !frame.empty();
+				prev = t;
+			}
+		}
+		if (!hint || back > 512) return false;
+		hint = (std::max)(0L, hint - back);
+	}
+}
+}

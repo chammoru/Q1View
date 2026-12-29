@@ -10,7 +10,7 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 - Windows Viewer and Comparator: preserve the frame count and duration after seeking in variable-frame-rate videos so playback reaches the last frame and replay from Home includes the entire video.
 
-- Windows Comparator: calculate current-frame LPIPS from the displayed pixels after a video seek instead of reusing a score for a potentially different frame.
+- Windows Viewer and Comparator: use MP4 presentation timestamps for more accurate seeking and playback resume, and reuse cached LPIPS scores only for known frame positions.
 
 ---
 

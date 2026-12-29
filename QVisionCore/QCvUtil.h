@@ -18,6 +18,14 @@ bool imwriteW(const std::wstring &filename, const cv::Mat &img,
 			  const std::vector<int> &params = std::vector<int>());
 bool openVideoCaptureW(cv::VideoCapture &capture, const std::wstring &filename);
 bool readVideoFrameAt(cv::VideoCapture& capture, cv::Mat& frame, long index);
+class VideoTimeline {
+public:
+	void open(const std::wstring& path, long count);
+	bool indexed() const { return !milliseconds.empty(); }
+	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index) const;
+private:
+	std::vector<double> milliseconds;
+};
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count);
 
 double calIoU(const cv::Vec4i &bb, const cv::Vec4i &bbgt);

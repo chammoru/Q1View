@@ -29,6 +29,8 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mDstW = dstW;
 	mDstH = dstH;
 	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
+	mTimeline.open(filePath.GetString(), mFrames);
+	mResume = -1;
 	mNext = 0;
 	mFromStart = true;
 	mState = State::Read;
@@ -85,14 +87,20 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 {
 	Mat dst(mDstH, mDstW, CV_8UC3, origBuf);
 	Mat src;
-	if (mState == State::Drained || mState == State::Failed) return false;
+	if (mState == State::Drained) return false;
+	if (mState == State::Failed) {
+		if (mResume < 0 || mResume >= mFrames) return false;
+		mNext = mResume;
+		mFromStart = false;
+		mState = State::Seek;
+	}
 	const bool seek = mState == State::Seek;
 	mState = State::Failed;
 	const bool seekEnd = seek && mNext > 0 && mNext == mFrames - 1;
 	if (seek) {
 		long estimate = mFrames;
-		const bool loaded = seekEnd ? q1::readLastVideoFrame(mVidCap, src, estimate) :
-			q1::readVideoFrameAt(mVidCap, src, mNext);
+		const bool loaded = seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, src, estimate) :
+			mTimeline.read(mVidCap, src, mNext);
 		if (!loaded) return false;
 	} else {
 		if (!mVidCap.grab()) {
@@ -109,12 +117,13 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 	else src.copyTo(dst);
 	mState = seekEnd ? State::Drained : State::Read;
 	++mNext;
+	mResume = mNext;
 	return true;
 }
 
 long VidCapFrmSrc::GetNextFrameID()
 {
-	return mNext;
+	return Failed() && mResume >= 0 ? mResume : mNext;
 }
 
 bool VidCapFrmSrc::SetNextFrameID(long frameID)

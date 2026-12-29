@@ -54,6 +54,7 @@ public:
 		q1::ReadVideoDisplayRotation(filePath.GetString(), mMetadataRotation);
 
 		mFrames = static_cast<long>(mVidCap.get(cv::CAP_PROP_FRAME_COUNT));
+		mTimeline.open(filePath.GetString(), mFrames);
 
 		return true;
 	}
@@ -89,9 +90,9 @@ public:
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
 		long estimate = mFrames;
-		const bool read = seekEnd ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
+		const bool read = seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
 			pDoc->mCurFrameID == mNextFrame ? mVidCap.read(matTemp) :
-			q1::readVideoFrameAt(mVidCap, matTemp, pDoc->mCurFrameID);
+			mTimeline.read(mVidCap, matTemp, pDoc->mCurFrameID);
 		bool ok = read && !matTemp.empty() &&
 			matTemp.cols == w && matTemp.rows == h && matTemp.type() == CV_8UC3;
 		if (!ok) {
@@ -136,7 +137,7 @@ public:
 	{
 		if (mNextFrame != pDoc->mCurFrameID + 1) {
 			cv::Mat current;
-			if (!q1::readVideoFrameAt(mVidCap, current, pDoc->mCurFrameID))
+			if (!mTimeline.read(mVidCap, current, pDoc->mCurFrameID))
 				return false;
 		}
 		mNextFrame = -1;
@@ -173,6 +174,7 @@ public:
 	}
 
 private:
+	q1::VideoTimeline mTimeline;
 	cv::VideoCapture mVidCap;
 	long mNextFrame;
 	long mFrames;

@@ -1622,6 +1622,21 @@ struct GalleryIntegrationTests {
 
         // Audio stream 0, H.264 stream 1: 10 frames at 30 Hz followed by 10 at 6 Hz.
         cv::VideoCapture capture;
+        for (auto path : {L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4"}) {
+            q1::VideoTimeline timeline;
+            timeline.open(path, 390);
+            Require(timeline.indexed() && q1::openVideoCaptureW(capture, path), "index VFR counterexample");
+            std::vector<cv::Mat> reference;
+            cv::Mat pixel;
+            while (capture.read(pixel)) reference.push_back(pixel.clone());
+            Require(reference.size() == 390, "decode 390 VFR frames");
+            for (int i : {195, 300, 340, 370, 385, 1, 388}) {
+                Require(timeline.read(capture, pixel, i) && cv::norm(pixel, reference[i], cv::NORM_INF) == 0,
+                    "VFR seek matches exact requested ordinal");
+                Require(capture.read(pixel) && cv::norm(pixel, reference[i+1], cv::NORM_INF) == 0,
+                    "VFR resume returns immediate successor");
+            }
+        }
         Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\audio-first-vfr.mp4"), "open VFR fixture");
         long frames = static_cast<long>(capture.get(cv::CAP_PROP_FRAME_COUNT));
         cv::Mat decoded, expected, last;
@@ -1679,6 +1694,24 @@ struct GalleryIntegrationTests {
                 doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(path));
                 Pump(.2);
                 Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
+                Require(doc->SeekScene(42) == 42, "position before VFR pause");
+                Pump(.1);
+                view->SetPlayTimer(doc);
+                Pump(.25);
+                view->KillPlayTimerSafe();
+                const long next = doc->mCurFrameID + 1;
+                Require(next > 43 && next < received && capture.set(cv::CAP_PROP_POS_FRAMES, 0),
+                    "pause within VFR playback");
+                for (long i = 0; i <= next; ++i)
+                    if (!capture.read(decoded)) Require(false, "decode resume reference");
+                view->SetPlayTimer(doc);
+                BufferInfo first = {};
+                for (int i = 0; i < 1000 && !view->mBufferQueue->try_pop(first); ++i) Sleep(2);
+                const bool matches = first.addr && first.ID == next &&
+                    cv::norm(cv::Mat(64,96,CV_8UC3,first.addr), decoded, cv::NORM_INF) == 0;
+                if (first.addr) view->mBufferPool->turn_back(first.addr);
+                view->KillPlayTimerSafe();
+                Require(matches, "Viewer resumes at exact VFR successor after worker read-ahead");
                 const double fps = doc->mFps;
                 auto playToEnd = [&] {
                     view->SetPlayTimer(doc);
