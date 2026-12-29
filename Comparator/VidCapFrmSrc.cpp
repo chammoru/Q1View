@@ -30,6 +30,7 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mDstH = dstH;
 	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
 	mNext = 0;
+	mFromStart = true;
 	mSeekEnd = false;
 
 	return true;
@@ -86,11 +87,17 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 	Mat src;
 	if (mSeekEnd) {
 		mSeekEnd = false;
-		if (!q1::readLastVideoFrame(mVidCap, src, mFrames)) return false;
+		long estimate = mFrames;
+		if (!q1::readLastVideoFrame(mVidCap, src, estimate)) return false;
 		mNext = mFrames - 1;
 	} else if (!mVidCap.read(src) || src.empty()) {
-		if (mNext > 0 && mNext < mFrames) mFrames = mNext;
+		if (mFromStart && mNext > 0 && mNext < mFrames) mFrames = mNext;
+		if (!mFromStart) mNext = mFrames;
 		return false;
+	} else if (!mFromStart && mNext == mFrames - 1) {
+		// The pane stops requesting frames at its nominal end. Deliver the actual tail.
+		Mat extra;
+		while (mVidCap.read(extra)) std::swap(src, extra);
 	}
 	if (src.type() != CV_8UC3) return false;
 	if (src.size() != dst.size()) resize(src, dst, dst.size());
@@ -110,6 +117,7 @@ bool VidCapFrmSrc::SetNextFrameID(long frameID)
 	if (frameID == mNext) return true;
 	mSeekEnd = frameID == mFrames - 1;
 	if (!mSeekEnd && !mVidCap.set(CAP_PROP_POS_FRAMES, frameID)) return false;
+	mFromStart = frameID == 0;
 	mNext = frameID;
 	return true;
 }

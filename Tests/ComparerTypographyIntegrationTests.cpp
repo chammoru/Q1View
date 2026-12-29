@@ -343,6 +343,22 @@ int RunComparerTypographyTests() {
 			Check(video.SetNextFrameID(19) && video.FillSceneBuf(videoPixels.data()) && videoPixels == last,
 				"Comparer seeks to actual VFR last frame");
 			video.Release();
+			Check(video.Open(L"Tests\\fixtures\\seek-vfr.mp4", nullptr, 96,64,96,64), "open longer VFR");
+			received = 0;
+			while (video.FillSceneBuf(videoPixels.data())) {
+				last = videoPixels;
+				++received;
+			}
+			Check(received == 90 && video.SetNextFrameID(45), "Comparer seeks into VFR clip");
+			int tail = 0;
+			while (video.FillSceneBuf(videoPixels.data())) ++tail;
+			Check(tail > 0 && tail < 45 && videoPixels == last && video.GetFrameNum() == received,
+				"Comparer short VFR tail preserves total and final pixels");
+			Check(video.SetNextFrameID(0), "Comparer rewinds VFR clip");
+			int replay = 0;
+			while (video.FillSceneBuf(videoPixels.data())) ++replay;
+			Check(replay == received && videoPixels == last, "Comparer replays all VFR frames");
+			video.Release();
 			frame->ChangeNumOfViews(2);
 			wchar_t temp[MAX_PATH];
 			GetTempPathW(MAX_PATH, temp);

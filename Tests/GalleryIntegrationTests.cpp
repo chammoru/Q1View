@@ -1657,6 +1657,37 @@ struct GalleryIntegrationTests {
             for (int i = 0; i < 100 && view->mIsPlaying; ++i) Pump(.05);
             Require(!view->mIsPlaying && doc->mFrames == 20 && doc->mCurFrameID == 19,
                 "early playback EOF aligns the progress range and duration with the last frame");
+
+            // 60 frames at 60 Hz, then 30 at 10 Hz. Midpoint seek skips the dense prefix.
+            Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\seek-vfr.mp4"), "open longer VFR fixture");
+            received = 0;
+            while (capture.read(decoded)) {
+                decoded.copyTo(expected);
+                ++received;
+            }
+            doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\seek-vfr.mp4"));
+            Pump(.2);
+            Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
+            const double fps = doc->mFps;
+            auto playToEnd = [&] {
+                view->SetPlayTimer(doc);
+                for (int i = 0; i < 120 && view->mIsPlaying; ++i) Pump(.05);
+                Require(!view->mIsPlaying && doc->mCurFrameID == received-1 &&
+                    doc->mFrames == received && doc->mFps == fps &&
+                    doc->mFrmSrc->CalNumFrame(doc) == received, "VFR EOF preserves duration and ends at full progress");
+                cv::Mat displayed(64,96,CV_8UC3,view->mStableRgbBufferInfo.addr);
+                Require(cv::norm(displayed, expected, cv::NORM_INF) == 0, "VFR playback presents last decoded pixels");
+            };
+            const auto mid = view->mRcProgress.CenterPoint();
+            view->SendMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(mid.x, mid.y));
+            Pump(.1);
+            Require(doc->mCurFrameID > 0 && doc->mCurFrameID < received-1, "seek inside VFR clip");
+            playToEnd();
+            Require(doc->mPlayFrameID != received-1, "VFR seek index differs from actual EOF");
+            view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
+            Pump(.1);
+            playToEnd();
+            Require(doc->mPlayFrameID + 1 == received, "Home replay decodes every VFR frame");
         }
 
         std::vector<uchar> movie = {

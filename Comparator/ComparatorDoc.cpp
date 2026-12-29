@@ -201,6 +201,10 @@ bool CComparatorDoc::ReadSource4View(ComparatorPane *pane)
 	if (auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc)) {
 		pane->frames = QMAX(video->GetFrameNum(), 1);
 		if (loaded) pane->curFrameID = video->GetNextFrameID() - 1;
+		else if (video->GetNextFrameID() == pane->frames && pane->curFrameID >= 0) {
+			pane->curFrameID = pane->frames - 1;
+			pane->rgbValid = true;
+		}
 	}
 	if (!loaded)
 		return false;

@@ -93,7 +93,8 @@ public:
 			QSWAP(w, h);
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
-		bool ok = (seekEnd ? q1::readLastVideoFrame(mVidCap, matTemp, mFrames) :
+		long estimate = mFrames;
+		bool ok = (seekEnd ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
 			mVidCap.read(matTemp)) && !matTemp.empty() &&
 			matTemp.cols == w && matTemp.rows == h && matTemp.type() == CV_8UC3;
 		if (!ok) {

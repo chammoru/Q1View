@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows Viewer and Comparator: preserve the frame count and duration after seeking in variable-frame-rate videos so playback reaches the last frame and replay from Home includes the entire video.
+
 ---
 
 ## [2.8.7] — 2026-12-29

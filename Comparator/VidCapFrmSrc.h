@@ -27,5 +27,6 @@ private:
 	long mFrames = 0;
 	long mNext = 0;
 	bool mSeekEnd = false;
+	bool mFromStart = true;
 	int mSrcW, mSrcH, mDstW, mDstH;
 };

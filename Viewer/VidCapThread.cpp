@@ -34,10 +34,8 @@ void VidCapThread::sendQuitMsg(long frameID)
 	mBufferQueue->push(bi);
 }
 
-bool VidCapThread::loadOrigBuf(long frameID, BYTE *buf)
+bool VidCapThread::loadOrigBuf(long, BYTE *buf)
 {
-	if (frameID >= mFrames)
-		return false;
 	cv::Mat matTemp(mH, mW, CV_8UC3, buf, mW * QIMG_DST_RGB_BYTES);
 	bool ok = mVidCap.read(matTemp);
 	if (!ok || matTemp.empty() || matTemp.cols != mW || matTemp.rows != mH ||
@@ -58,11 +56,8 @@ bool VidCapThread::loadOrigBuf(long frameID, BYTE *buf)
 	return true;
 }
 
-bool VidCapThread::loadRgbBuf(long frameID, BYTE *buf)
+bool VidCapThread::loadRgbBuf(long, BYTE *buf)
 {
-	if (frameID >= mFrames)
-		return false;
-
 	const bool fuseRotation = mToneMapHlg && mRot != QROT_000;
 	BYTE* decoded = fuseRotation ? mOrigBuf : buf;
 	const int decodedStridePixels = fuseRotation ? mW : ROUNDUP_DWORD(mW);
