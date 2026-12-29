@@ -343,23 +343,46 @@ int RunComparerTypographyTests() {
 			Check(video.SetNextFrameID(19) && video.FillSceneBuf(videoPixels.data()) && videoPixels == last,
 				"Comparer seeks to actual VFR last frame");
 			video.Release();
-			Check(video.Open(L"Tests\\fixtures\\seek-vfr.mp4", nullptr, 96,64,96,64), "open longer VFR");
-			received = 0;
-			while (video.FillSceneBuf(videoPixels.data())) {
-				last = videoPixels;
-				++received;
-			}
-			Check(received == 90 && video.SetNextFrameID(45), "Comparer seeks into VFR clip");
-			int tail = 0;
-			while (video.FillSceneBuf(videoPixels.data())) ++tail;
-			Check(tail > 0 && tail < 45 && videoPixels == last && video.GetFrameNum() == received,
-				"Comparer short VFR tail preserves total and final pixels");
-			Check(video.SetNextFrameID(0), "Comparer rewinds VFR clip");
-			int replay = 0;
-			while (video.FillSceneBuf(videoPixels.data())) ++replay;
-			Check(replay == received && videoPixels == last, "Comparer replays all VFR frames");
-			video.Release();
 			frame->ChangeNumOfViews(2);
+			for (auto fixture : {L"Tests\\fixtures\\seek-vfr.mp4", L"Tests\\fixtures\\seek-vfr-reverse.mp4"}) {
+				wchar_t path[MAX_PATH];
+				const DWORD length = GetFullPathNameW(fixture, MAX_PATH, path, nullptr);
+				Check(length > 0 && length < MAX_PATH, "resolve VFR fixture for MFC recent files");
+				Check(video.Open(path, nullptr, 96,64,96,64), "open longer VFR");
+				std::vector<std::vector<BYTE>> reference;
+				while (video.FillSceneBuf(videoPixels.data())) reference.push_back(videoPixels);
+				video.Release();
+				Check(reference.size() == 90 && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
+				auto& pane = doc->mPane[0];
+				Check(pane.origSceneSize == videoPixels.size(), "VFR comparison uses source dimensions");
+				auto matches = [&](int i) {
+					return i < 90 && std::equal(reference[i].begin(), reference[i].end(), pane.origBuf);
+				};
+				for (int index : {45, 54, 72, 88, 0}) {
+					Check(doc->SetScenes(index) && pane.curFrameID == index &&
+						pane.ordinalKnown == (index == 0), "VFR seek distinguishes estimated and sequential IDs");
+					int actual = 0;
+					while (actual < 90 && !matches(actual)) ++actual;
+					Check(actual < 90 && (index || !actual), "VFR seek delivers decoded pixels");
+					bool inOrder = true;
+					while (actual < 89 && inOrder) {
+						++actual;
+						inOrder = doc->NextScenes() && matches(actual);
+					}
+					Check(inOrder, "VFR playback follows the sequential pixel order");
+					doc->NextScenes(); // Consume EOF if the counter is still short.
+					Check(actual == 89 && pane.frames == 90 && pane.curFrameID == 89 &&
+						matches(89) && !doc->NextScenes(), "VFR playback preserves total and reaches final pixels");
+				}
+				SQPane scan;
+				scan.origBuf = new BYTE[videoPixels.size()];
+				scan.origBufSize = scan.origSceneSize = videoPixels.size();
+				scan.OpenFrmSrc(path, doc->mSortedCscInfo, 96,64,96,64);
+				for (int index : {45, 72, 30, 89})
+					Check(scan.ReadScanFrame(index, [] { return false; }) && scan.ordinalKnown &&
+						std::equal(reference[index].begin(), reference[index].end(), scan.origBuf),
+						"VFR metric scan gaps preserve exact ordinals");
+			}
 			wchar_t temp[MAX_PATH];
 			GetTempPathW(MAX_PATH, temp);
 			CString root;

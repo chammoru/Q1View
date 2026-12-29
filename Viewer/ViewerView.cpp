@@ -1348,10 +1348,11 @@ void CViewerView::OnDraw(CDC *pDC)
 	auto finishVideo = [&] {
 		if (!pDoc->mFrmSrc || !pDoc->mFrmSrc->isVideo()) return;
 		// After a timestamp seek only the pixels, not the running index, identify EOF.
-		if (mPlaybackStartFrameID == 0)
-			pDoc->mFrames = min(pDoc->mFrames, mStableRgbBufferInfo.ID + 1L);
+		const long count = mPlaybackStartFrameID == 0 ?
+			min(pDoc->mFrames, mStableRgbBufferInfo.ID + 1L) : pDoc->mFrames;
+		if (!pDoc->mFrmSrc->EndPlayback(count)) return;
+		pDoc->mFrames = count;
 		mStableRgbBufferInfo.ID = pDoc->mFrames - 1;
-		pDoc->mFrmSrc->EndPlayback(pDoc->mFrames);
 	};
 	BufferInfo bi;
 	bool ok = mNewRgbBufferInfoQ->try_pop(bi);
@@ -1704,10 +1705,9 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 			input.command = VIEWER_SYNC_SEEK_FRAME;
 			input.first = frameID;
 			pMainFrm->BroadcastSyncInput(input);
+			if (wasPlaying && frameID < frameMax)
+				SetPlayTimer(pDoc);
 		}
-
-		if (wasPlaying && frameID < frameMax)
-			SetPlayTimer(pDoc);
 	} else {
 		SetCapture();
 
@@ -2346,7 +2346,7 @@ void CViewerView::ApplySyncInput(const ViewerSyncInputState &input)
 		if (wasPlaying)
 			KillPlayTimerSafe();
 		result = pDoc->SeekScene(static_cast<int>(input.first));
-		if (wasPlaying)
+		if (wasPlaying && result >= 0 && result < pDoc->mFrames - 1)
 			SetPlayTimer(pDoc);
 		break;
 	}

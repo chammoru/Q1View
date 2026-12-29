@@ -17,6 +17,7 @@ cv::Mat imreadW(const std::wstring &filename, int flags = cv::IMREAD_COLOR);
 bool imwriteW(const std::wstring &filename, const cv::Mat &img,
 			  const std::vector<int> &params = std::vector<int>());
 bool openVideoCaptureW(cv::VideoCapture &capture, const std::wstring &filename);
+bool readVideoFrameAt(cv::VideoCapture& capture, cv::Mat& frame, long index);
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count);
 
 double calIoU(const cv::Vec4i &bb, const cv::Vec4i &bbgt);

@@ -1610,6 +1610,16 @@ struct GalleryIntegrationTests {
     }
 
     void ImageProbeTests() {
+        struct UnreadableSeek : cv::VideoCapture {
+            int attempts = 0;
+            bool set(int, double) override { ++attempts; return true; }
+            bool grab() override { return false; }
+        } unavailable;
+        cv::Mat previous(1, 1, CV_8UC3, cv::Scalar::all(42));
+        Require(!q1::readVideoFrameAt(unavailable, previous, 1000000) &&
+            unavailable.attempts > 1 && unavailable.attempts <= 4 && previous.data[0] == 42,
+            "failed video seek bounds retries and retains the previous pixels");
+
         // Audio stream 0, H.264 stream 1: 10 frames at 30 Hz followed by 10 at 6 Hz.
         cv::VideoCapture capture;
         Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\audio-first-vfr.mp4"), "open VFR fixture");
@@ -1658,36 +1668,44 @@ struct GalleryIntegrationTests {
             Require(!view->mIsPlaying && doc->mFrames == 20 && doc->mCurFrameID == 19,
                 "early playback EOF aligns the progress range and duration with the last frame");
 
-            // 60 frames at 60 Hz, then 30 at 10 Hz. Midpoint seek skips the dense prefix.
-            Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\seek-vfr.mp4"), "open longer VFR fixture");
-            received = 0;
-            while (capture.read(decoded)) {
-                decoded.copyTo(expected);
-                ++received;
-            }
-            doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\seek-vfr.mp4"));
-            Pump(.2);
-            Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
-            const double fps = doc->mFps;
-            auto playToEnd = [&] {
-                view->SetPlayTimer(doc);
-                for (int i = 0; i < 120 && view->mIsPlaying; ++i) Pump(.05);
-                Require(!view->mIsPlaying && doc->mCurFrameID == received-1 &&
-                    doc->mFrames == received && doc->mFps == fps &&
-                    doc->mFrmSrc->CalNumFrame(doc) == received, "VFR EOF preserves duration and ends at full progress");
-                cv::Mat displayed(64,96,CV_8UC3,view->mStableRgbBufferInfo.addr);
-                Require(cv::norm(displayed, expected, cv::NORM_INF) == 0, "VFR playback presents last decoded pixels");
+            // Dense prefix and dense suffix exercise opposite directions of seek drift.
+            auto checkPlayback = [&](const wchar_t* path) {
+                Require(q1::openVideoCaptureW(capture, path), "open longer VFR fixture");
+                received = 0;
+                while (capture.read(decoded)) {
+                    decoded.copyTo(expected);
+                    ++received;
+                }
+                doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(path));
+                Pump(.2);
+                Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
+                const double fps = doc->mFps;
+                auto playToEnd = [&] {
+                    view->SetPlayTimer(doc);
+                    for (int i = 0; i < 120 && view->mIsPlaying; ++i) Pump(.05);
+                    Require(!view->mIsPlaying && doc->mCurFrameID == received-1 &&
+                        doc->mFrames == received && doc->mFps == fps &&
+                        doc->mFrmSrc->CalNumFrame(doc) == received, "VFR EOF preserves duration and ends at full progress");
+                    cv::Mat displayed(64,96,CV_8UC3,view->mStableRgbBufferInfo.addr);
+                    Require(cv::norm(displayed, expected, cv::NORM_INF) == 0, "VFR playback presents last decoded pixels");
+                };
+                const auto mid = view->mRcProgress.CenterPoint();
+                view->SendMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(mid.x, mid.y));
+                Pump(.1);
+                Require(doc->mCurFrameID > 0 && doc->mCurFrameID < received-1, "seek inside VFR clip");
+                playToEnd();
+                for (int index : {54, 72, 88}) {
+                    Require(doc->SeekScene(index) == index, "VFR late seek returns a decoded frame");
+                    Pump(.1);
+                    playToEnd();
+                }
+                view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
+                Pump(.1);
+                playToEnd();
+                Require(doc->mPlayFrameID + 1 == received, "Home replay decodes every VFR frame");
             };
-            const auto mid = view->mRcProgress.CenterPoint();
-            view->SendMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(mid.x, mid.y));
-            Pump(.1);
-            Require(doc->mCurFrameID > 0 && doc->mCurFrameID < received-1, "seek inside VFR clip");
-            playToEnd();
-            Require(doc->mPlayFrameID != received-1, "VFR seek index differs from actual EOF");
-            view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
-            Pump(.1);
-            playToEnd();
-            Require(doc->mPlayFrameID + 1 == received, "Home replay decodes every VFR frame");
+            checkPlayback(L"Tests\\fixtures\\seek-vfr.mp4");
+            checkPlayback(L"Tests\\fixtures\\seek-vfr-reverse.mp4");
         }
 
         std::vector<uchar> movie = {

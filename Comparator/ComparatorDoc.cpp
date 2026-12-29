@@ -192,19 +192,18 @@ bool CComparatorDoc::ReadSource4View(ComparatorPane *pane)
 	}
 
 	long nextFrameID = pane->GetNextFrameID();
-	if (nextFrameID >= pane->frames) {
+	auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc);
+	if (nextFrameID >= pane->frames && !(video && video->HasUncountedTail())) {
 		LOGWRN("Invalid frameID(%d) for %s", nextFrameID, CT2A(pane->pathName).m_psz);
 		return false;
 	}
 
 	const bool loaded = pane->FillSceneBuf(pane->origBuf);
-	if (auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc)) {
+	if (video) {
 		pane->frames = QMAX(video->GetFrameNum(), 1);
-		if (loaded) pane->curFrameID = video->GetNextFrameID() - 1;
-		else if (video->GetNextFrameID() == pane->frames && pane->curFrameID >= 0) {
+		if (loaded) pane->curFrameID = min(pane->curFrameID, pane->frames - 1);
+		else if (video->Drained() && pane->curFrameID >= 0)
 			pane->curFrameID = pane->frames - 1;
-			pane->rgbValid = true;
-		}
 	}
 	if (!loaded)
 		return false;
@@ -817,15 +816,7 @@ BOOL CComparatorDoc::OnOpenDocument(LPCTSTR lpszPathName)
 void CComparatorDoc::SetScene(long frameID, ComparatorPane* pane, bool& updated)
 {
 	if (!pane->isAvail() || frameID < 0 || frameID >= pane->frames) return;
-	if (frameID < 0) {
-		pane->SetNextFrameID(0);
-	} else if (frameID < pane->frames) {
-		pane->SetNextFrameID(frameID);
-		updated = true;
-	} else {
-		pane->SetNextFrameID(pane->frames - 1);
-	}
-
+	if (!pane->SetNextFrameID(frameID)) return;
 	updated = ReadSource4View(pane) || updated;
 }
 
@@ -875,12 +866,14 @@ bool CComparatorDoc::NextScenes()
 		if (!pane->isAvail())
 			continue;
 
-		long before = pane->curFrameID;
-		if (pane->curFrameID < pane->frames - 1)
-			ReadSource4View(pane);
-		long after = pane->curFrameID;
-		if (before != after)
-			updated = true;
+		// A seek can also underestimate the remaining tail. Keep presenting
+		// one frame per tick even when the displayed counter has saturated.
+		auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc);
+		if (pane->curFrameID < pane->frames - 1 || (video && video->HasUncountedTail())) {
+			const long before = pane->curFrameID;
+			const bool loaded = ReadSource4View(pane);
+			if ((video && loaded) || before != pane->curFrameID) updated = true;
+		}
 	}
 
 	RefreshSelectionMetric();
@@ -917,8 +910,15 @@ void CComparatorDoc::TogglePlay()
 	CMainFrame *pMainFrm = static_cast<CMainFrame *>(AfxGetMainWnd());
 	mIsPlaying = true;
 	pMainFrm->SetTimer(CTI_ID_PLAY, ROUND2I((1000 / mFps) - FPS_ADJUSTMENT), NULL);
-	if (!NextScenes())
-		SetScenes(0);
+	if (NextScenes()) return;
+	for (int i = 0; i < pMainFrm->mNumOfViews; ++i) {
+		auto* video = dynamic_cast<VidCapFrmSrc*>(mPane[i].frmSrc);
+		if (video && video->Failed()) {
+			KillPlayTimer();
+			return;
+		}
+	}
+	SetScenes(0);
 }
 
 void CComparatorDoc::MarkImgViewProcessing()
@@ -1050,9 +1050,10 @@ void CComparatorDoc::UpdateCurrentMetricState(int metricIdx)
 	CString signatures[3]; unsigned changedTargets=0;
 	for (int target:targets) {
 		auto& signature=signatures[target-1];
-		signature.Format(_T("%u:%d:%d:%d:%d:%d:%d:%d:%d:%d:%ld:%ld"),
+		signature.Format(_T("%u:%d:%d:%d:%d:%d:%d:%d:%d:%d:%ld:%ld:%u:%u"),
 			mFileScanThread->pairGeneration(target),metricIdx,modelAvailable,mW,mH,roi,l,t,r,b,
-			mPane[0].curFrameID,mPane[target].curFrameID);
+			mPane[0].curFrameID,mPane[target].curFrameID,
+			mPane[0].videoRevision,mPane[target].videoRevision);
 		if (signature!=mCurrentSignature[target-1]) changedTargets|=1u<<target;
 	}
 	if (changedTargets) {
@@ -1065,6 +1066,7 @@ void CComparatorDoc::UpdateCurrentMetricState(int metricIdx)
 			const auto& source=mPane[i];
 			auto snapshot=std::make_shared<ComparatorPane>();
 			snapshot->curFrameID=source.curFrameID; snapshot->frames=source.frames;
+			snapshot->ordinalKnown=source.ordinalKnown;
 			snapshot->colorSpace=source.colorSpace; snapshot->csLoadInfo=source.csLoadInfo;
 			snapshot->csc2rgb888=source.csc2rgb888; snapshot->csc2yuv420=source.csc2yuv420;
 			snapshot->origBufSize=snapshot->origSceneSize=source.origSceneSize;

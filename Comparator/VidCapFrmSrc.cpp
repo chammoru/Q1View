@@ -31,7 +31,7 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
 	mNext = 0;
 	mFromStart = true;
-	mSeekEnd = false;
+	mState = State::Read;
 
 	return true;
 }
@@ -85,23 +85,29 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 {
 	Mat dst(mDstH, mDstW, CV_8UC3, origBuf);
 	Mat src;
-	if (mSeekEnd) {
-		mSeekEnd = false;
+	if (mState == State::Drained || mState == State::Failed) return false;
+	const bool seek = mState == State::Seek;
+	mState = State::Failed;
+	const bool seekEnd = seek && mNext > 0 && mNext == mFrames - 1;
+	if (seek) {
 		long estimate = mFrames;
-		if (!q1::readLastVideoFrame(mVidCap, src, estimate)) return false;
-		mNext = mFrames - 1;
-	} else if (!mVidCap.read(src) || src.empty()) {
-		if (mFromStart && mNext > 0 && mNext < mFrames) mFrames = mNext;
-		if (!mFromStart) mNext = mFrames;
-		return false;
-	} else if (!mFromStart && mNext == mFrames - 1) {
-		// The pane stops requesting frames at its nominal end. Deliver the actual tail.
-		Mat extra;
-		while (mVidCap.read(extra)) std::swap(src, extra);
+		const bool loaded = seekEnd ? q1::readLastVideoFrame(mVidCap, src, estimate) :
+			q1::readVideoFrameAt(mVidCap, src, mNext);
+		if (!loaded) return false;
+	} else {
+		if (!mVidCap.grab()) {
+			if (mNext > 0) {
+				mState = State::Drained;
+				if (mFromStart && mNext < mFrames) mFrames = mNext;
+			}
+			return false;
+		}
+		if (!mVidCap.retrieve(src) || src.empty()) return false;
 	}
 	if (src.type() != CV_8UC3) return false;
 	if (src.size() != dst.size()) resize(src, dst, dst.size());
 	else src.copyTo(dst);
+	mState = seekEnd ? State::Drained : State::Read;
 	++mNext;
 	return true;
 }
@@ -114,11 +120,18 @@ long VidCapFrmSrc::GetNextFrameID()
 bool VidCapFrmSrc::SetNextFrameID(long frameID)
 {
 	if (frameID < 0 || (mFrames > 0 && frameID >= mFrames)) return false;
-	if (frameID == mNext) return true;
-	mSeekEnd = frameID == mFrames - 1;
-	if (!mSeekEnd && !mVidCap.set(CAP_PROP_POS_FRAMES, frameID)) return false;
+	if (frameID == mNext && mState == State::Read &&
+		(mFromStart || frameID != mFrames - 1)) return true;
+	mState = State::Seek;
 	mFromStart = frameID == 0;
 	mNext = frameID;
+	return true;
+}
+
+bool VidCapFrmSrc::SkipScanFrame()
+{
+	if (mState != State::Read || !mFromStart || !mVidCap.grab()) return false;
+	++mNext;
 	return true;
 }
 
