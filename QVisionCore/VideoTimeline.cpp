@@ -1,6 +1,7 @@
 #include "QCvUtil.h"
 #include "Mp4Boxes.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace q1 {
@@ -81,7 +82,8 @@ std::vector<int64_t> syncTimes(FileReader& file, Box table, const std::vector<in
 void VideoTimeline::open(const std::wstring& path, long count)
 {
 	milliseconds.clear();
-	syncMilliseconds.clear();
+	syncOrdinals.clear();
+	constantRate = false;
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
 	Box root, movie, track, media, handler, table, timing, offset, edit;
@@ -127,7 +129,18 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	}
 	milliseconds.reserve(count);
 	for (auto t : pts) milliseconds.push_back((t - pts.front()) * 1000.0 / scale);
-	for (auto t : sync) syncMilliseconds.push_back((t - pts.front()) * 1000.0 / scale);
+	// Compare exact presentation ticks, not rounded milliseconds or DTS runs.
+	constantRate = true;
+	for (long i = 2; constantRate && i < count; ++i)
+		constantRate = pts[i] - pts[i-1] == pts[1] - pts[0];
+	if (constantRate) return;
+	size_t k = 0;
+	for (long i = 0; i < count && k < sync.size(); ++i) {
+		if (pts[i] == sync[k]) {
+			syncOrdinals.push_back(i);
+			++k;
+		}
+	}
 }
 
 bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) const
@@ -139,10 +152,19 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 	if (!std::isfinite(fps) || fps <= 0) return false;
 	// POS_FRAMES is only a hint. Check the timestamp after grab, never
 	// the synthetic position returned immediately after set().
-	auto tryHint = [&](long hint) {
+	using Clock = std::chrono::steady_clock;
+	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
+	bool timedOut = false;
+	auto tryHint = [&](long hint, long limit) {
 		if (!cap.set(cv::CAP_PROP_POS_FRAMES, hint)) return false;
 		double prev = -1;
-		for (long step = 0; step <= 1024 && cap.grab(); ++step) {
+		for (long step = 0; step < limit; ++step) {
+			// Bound extra synchronous work on pathological single-GOP recordings.
+			if (step >= 1024 && Clock::now() >= deadline) {
+				timedOut = true;
+				return false;
+			}
+			if (!cap.grab()) return false;
 			const double t = cap.get(cv::CAP_PROP_POS_MSEC);
 			if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
 			if (std::abs(t - target) <= 0.0001)
@@ -152,21 +174,27 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 		return false;
 	};
 	const double last = double(milliseconds.size() - 1);
-	auto key = std::upper_bound(syncMilliseconds.begin(), syncMilliseconds.end(), target);
+	auto key = std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index);
 	long previous = -1;
-	for (int attempt = 0; attempt < 2 && key != syncMilliseconds.begin(); ++attempt) {
+	for (int attempt = 0; attempt < 2 && key != syncOrdinals.begin();) {
 		--key;
 		// OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
 		// Aim just past the sync timestamp so rounding won't select the prior GOP.
 		constexpr int seekPreroll = 16;
-		const long anchor = key == syncMilliseconds.begin() ? 0 :
-			static_cast<long>((std::min)(last, std::ceil(*key * fps / 1000) + seekPreroll + 1));
-		if (anchor != previous && tryHint(anchor)) return true;
+		const long distance = index - *key;
+		const double candidate = std::ceil(milliseconds[*key] * fps / 1000) + seekPreroll + 1;
+		// set() has already consumed the first 17 samples at this anchor.
+		if (*key && (distance <= seekPreroll || candidate > last)) continue;
+		const long anchor = *key ? static_cast<long>(candidate) : 0;
+		if (anchor == previous) continue;
+		++attempt;
+		if (tryHint(anchor, distance + 2)) return true;
+		if (timedOut) return false;
 		previous = anchor;
 	}
-	long hint = static_cast<long>((std::min)(last, target * fps / 1000));
+	long hint = constantRate ? index : static_cast<long>((std::min)(last, target * fps / 1000));
 	for (long back = 16;; back *= 2) {
-		if (hint != previous && tryHint(hint)) return true;
+		if (hint != previous && tryHint(hint, 1024)) return true;
 		if (!hint || back > 512) return false;
 		hint = (std::max)(0L, hint - back);
 	}

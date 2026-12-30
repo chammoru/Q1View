@@ -1610,6 +1610,34 @@ struct GalleryIntegrationTests {
     }
 
     void IdleVideoTests(bool exhaustive) {
+        struct TracedCapture : cv::VideoCapture {
+            int seeks = 0;
+            double hint = -1;
+            bool set(int property, double value) override {
+                if (property == cv::CAP_PROP_POS_FRAMES) {
+                    ++seeks;
+                    hint = value;
+                }
+                return cv::VideoCapture::set(property, value);
+            }
+        };
+        auto verifyHint = [this](const wchar_t* file, int count, int index, int hint) {
+            TracedCapture decoder;
+            q1::VideoTimeline timeline;
+            timeline.open(file, count);
+            Require(timeline.indexed() && q1::openVideoCaptureW(decoder, file), "open seek hint fixture");
+            cv::Mat expected, actual;
+            for (int n = 0; n <= index; ++n)
+                if (!decoder.grab()) Require(false, "grab seek hint reference");
+            Require(decoder.retrieve(expected), "retrieve seek hint reference");
+            decoder.seeks = 0;
+            Require(timeline.read(decoder, actual, index) && decoder.seeks == 1 && decoder.hint == hint &&
+                cv::norm(expected, actual, cv::NORM_INF) == 0, "one seek reaches requested pixels with expected hint");
+        };
+        for (int i : {60, 61, 76, 77, 149})
+            verifyHint(L"Tests\\fixtures\\cfr-gop.mp4", 150, i, i);
+        verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0);
+        verifyHint(L"Tests\\fixtures\\vfr-idle-middle.mp4", 7320, 76, 0);
         const wchar_t* path = L"Tests\\fixtures\\vfr-idle-middle.mp4";
         q1::VideoTimeline timeline;
         timeline.open(path, 7320);

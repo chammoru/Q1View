@@ -25,7 +25,8 @@ public:
 	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index) const;
 private:
 	std::vector<double> milliseconds;
-	std::vector<double> syncMilliseconds;
+	std::vector<long> syncOrdinals;
+	bool constantRate = false;
 };
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count);
 
