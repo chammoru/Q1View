@@ -143,9 +143,9 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	}
 }
 
-bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) const
+bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, const SeekCancelled& cancelled) const
 {
-	if (!indexed()) return readVideoFrameAt(cap, frame, index);
+	if (!indexed()) return readVideoFrameAt(cap, frame, index, cancelled);
 	if (index < 0 || size_t(index) >= milliseconds.size()) return false;
 	const double target = milliseconds[index];
 	const double fps = cap.get(cv::CAP_PROP_FPS);
@@ -155,9 +155,11 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 	using Clock = std::chrono::steady_clock;
 	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
 	auto tryHint = [&](long hint, long limit) {
+		if (cancelled && cancelled()) return false;
 		if (!cap.set(cv::CAP_PROP_POS_FRAMES, hint)) return false;
 		double prev = -1;
 		for (long step = 0; step < limit; ++step) {
+			if (cancelled && cancelled()) return false;
 			if (!cap.grab()) return false;
 			const double t = cap.get(cv::CAP_PROP_POS_MSEC);
 			if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;

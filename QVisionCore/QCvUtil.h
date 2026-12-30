@@ -6,6 +6,7 @@
 #include <opencv2/videoio.hpp>
 
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace q1 {
@@ -17,18 +18,19 @@ cv::Mat imreadW(const std::wstring &filename, int flags = cv::IMREAD_COLOR);
 bool imwriteW(const std::wstring &filename, const cv::Mat &img,
 			  const std::vector<int> &params = std::vector<int>());
 bool openVideoCaptureW(cv::VideoCapture &capture, const std::wstring &filename);
-bool readVideoFrameAt(cv::VideoCapture& capture, cv::Mat& frame, long index);
+using SeekCancelled = std::function<bool()>;
+bool readVideoFrameAt(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {});
 class VideoTimeline {
 public:
 	void open(const std::wstring& path, long count);
 	bool indexed() const { return !milliseconds.empty(); }
-	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index) const;
+	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {}) const;
 private:
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;
 	bool constantRate = false;
 };
-bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count);
+bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count, const SeekCancelled& cancelled = {});
 
 double calIoU(const cv::Vec4i &bb, const cv::Vec4i &bbgt);
 void putTxtW(cv::Mat &img, const std::string &msg, const cv::Point &loc,
