@@ -1613,6 +1613,11 @@ struct GalleryIntegrationTests {
         struct TracedCapture : cv::VideoCapture {
             int seeks = 0;
             double hint = -1;
+            int delayAfter = 0;
+            bool grab() override {
+                if (delayAfter > 0 && --delayAfter == 0) Sleep(550);
+                return cv::VideoCapture::grab();
+            }
             bool set(int property, double value) override {
                 if (property == cv::CAP_PROP_POS_FRAMES) {
                     ++seeks;
@@ -1621,7 +1626,7 @@ struct GalleryIntegrationTests {
                 return cv::VideoCapture::set(property, value);
             }
         };
-        auto verifyHint = [this](const wchar_t* file, int count, int index, int hint) {
+        auto verifyHint = [this](const wchar_t* file, int count, int index, int hint, bool slow = false) {
             TracedCapture decoder;
             q1::VideoTimeline timeline;
             timeline.open(file, count);
@@ -1631,12 +1636,18 @@ struct GalleryIntegrationTests {
                 if (!decoder.grab()) Require(false, "grab seek hint reference");
             Require(decoder.retrieve(expected), "retrieve seek hint reference");
             decoder.seeks = 0;
-            Require(timeline.read(decoder, actual, index) && decoder.seeks == 1 && decoder.hint == hint &&
-                cv::norm(expected, actual, cv::NORM_INF) == 0, "one seek reaches requested pixels with expected hint");
+            // Delay only the seek, not the sequential reference decode.
+            decoder.delayAfter = slow ? 1024 : 0;
+            Require(timeline.read(decoder, actual, index) && decoder.seeks == 1 &&
+                (hint < 0 || decoder.hint == hint) && decoder.delayAfter == 0 &&
+                cv::norm(expected, actual, cv::NORM_INF) == 0, slow ?
+                "slow GOP seek completes after 500 ms" : "one seek reaches requested pixels with expected hint");
         };
         for (int i : {60, 61, 76, 77, 149})
             verifyHint(L"Tests\\fixtures\\cfr-gop.mp4", 150, i, i);
         verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0);
+        verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0, true);
+        verifyHint(L"Tests\\fixtures\\vfr-lt.mp4", 390, 291, -1);
         verifyHint(L"Tests\\fixtures\\vfr-idle-middle.mp4", 7320, 76, 0);
         const wchar_t* path = L"Tests\\fixtures\\vfr-idle-middle.mp4";
         q1::VideoTimeline timeline;

@@ -154,16 +154,10 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 	// the synthetic position returned immediately after set().
 	using Clock = std::chrono::steady_clock;
 	const auto deadline = Clock::now() + std::chrono::milliseconds(500);
-	bool timedOut = false;
 	auto tryHint = [&](long hint, long limit) {
 		if (!cap.set(cv::CAP_PROP_POS_FRAMES, hint)) return false;
 		double prev = -1;
 		for (long step = 0; step < limit; ++step) {
-			// Bound extra synchronous work on pathological single-GOP recordings.
-			if (step >= 1024 && Clock::now() >= deadline) {
-				timedOut = true;
-				return false;
-			}
 			if (!cap.grab()) return false;
 			const double t = cap.get(cv::CAP_PROP_POS_MSEC);
 			if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
@@ -188,8 +182,11 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index) cons
 		const long anchor = *key ? static_cast<long>(candidate) : 0;
 		if (anchor == previous) continue;
 		++attempt;
-		if (tryHint(anchor, distance + 2)) return true;
-		if (timedOut) return false;
+		// B-frame reordering can land us before the selected sync sample.
+		// Limit retries after a slow failure, never an advancing decode.
+		const long limit = (std::max)(1024L, distance + 2);
+		if (tryHint(anchor, limit)) return true;
+		if (limit > 1024 && Clock::now() >= deadline) return false;
 		previous = anchor;
 	}
 	long hint = constantRate ? index : static_cast<long>((std::min)(last, target * fps / 1000));
