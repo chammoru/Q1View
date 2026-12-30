@@ -1384,7 +1384,7 @@ void CComparatorView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 	CComparatorDoc* pDoc = GetDocument();
 
 	bool isProcessing = pDoc->CheckImgViewProcessing();
-	if (nChar != VK_SPACE && isProcessing)
+	if (nChar != VK_SPACE && isProcessing && !pDoc->HasPendingSeek())
 		return;
 
 	switch (nChar) {
@@ -1429,8 +1429,10 @@ void CComparatorView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 	}
 
 	// Most shortcuts affect shared document/view state, so refresh once at the end.
-	pDoc->MarkImgViewProcessing();
-	pDoc->UpdateAllViews(NULL);
+	if ((nChar != VK_LEFT && nChar != VK_RIGHT) || !pDoc->HasPendingSeek()) {
+		pDoc->MarkImgViewProcessing();
+		pDoc->UpdateAllViews(NULL);
+	}
 
 	CScrollView::OnKeyDown(nChar, nRepCnt, nFlags);
 }

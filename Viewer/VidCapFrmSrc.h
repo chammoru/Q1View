@@ -5,6 +5,7 @@
 #include <opencv2/core/core.hpp>
 
 #include "QCvUtil.h"
+#include "VideoSeekWorker.h"
 #include "QDebug.h"
 #include "HdrToneMap.h"
 #include "VidCapThread.h"
@@ -80,8 +81,18 @@ public:
 		pDoc->mHasTimingFps = pDoc->mFps > 0.0 && std::isfinite(pDoc->mFps);
 	}
 
+	q1::VideoSeekWorker seek;
+	bool startSeek(long id, bool relative, std::function<void()> notify) {
+		const long next = mNextFrame;
+		mNextFrame = -1;
+		return seek.request(mVidCap, mTimeline, id, mFrames, next, relative, std::move(notify));
+	}
+	bool needsPosition(long current) const { return mNextFrame != current + 1; }
+
 	virtual inline bool LoadOrigBuf(CViewerDoc *pDoc, BYTE *buf)
 	{
+		if (seek.pending() >= 0 && (seek.pending() != pDoc->mCurFrameID || !seek.complete()))
+			return false;
 		const bool seekEnd = pDoc->mCurFrameID == mFrames - 1 && pDoc->mCurFrameID > 0;
 
 		int w = pDoc->mW, h = pDoc->mH;
@@ -90,7 +101,8 @@ public:
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
 		long estimate = mFrames;
-		const bool read = seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
+		const bool read = seek.pending() >= 0 ? seek.take(matTemp) :
+			seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
 			pDoc->mCurFrameID == mNextFrame ? mVidCap.read(matTemp) :
 			mTimeline.read(mVidCap, matTemp, pDoc->mCurFrameID);
 		bool ok = read && !matTemp.empty() &&
@@ -135,11 +147,7 @@ public:
 
 	virtual inline bool Play(CViewerDoc *pDoc)
 	{
-		if (mNextFrame != pDoc->mCurFrameID + 1) {
-			cv::Mat current;
-			if (!mTimeline.read(mVidCap, current, pDoc->mCurFrameID))
-				return false;
-		}
+		if (needsPosition(pDoc->mCurFrameID)) return false;
 		mNextFrame = -1;
 		bool ok = mVidCapThread->setup(pDoc);
 		ASSERT(ok);
@@ -167,6 +175,7 @@ public:
 
 	virtual inline void Release()
 	{
+		seek.stop();
 		mVidCap.release();
 		mNextFrame = -1;
 		mMetadataRotation = 0;

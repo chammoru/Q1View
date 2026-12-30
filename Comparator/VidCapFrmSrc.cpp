@@ -16,11 +16,13 @@ VidCapFrmSrc::VidCapFrmSrc(SQPane* pane)
 
 VidCapFrmSrc::~VidCapFrmSrc()
 {
+	seek.stop();
 }
 
 bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedCscInfo,
 	int srcW, int srcH, int dstW, int dstH)
 {
+	seek.stop();
 	if (!q1::openVideoCaptureW(mVidCap, filePath.GetString()))
 		return false;
 
@@ -29,6 +31,7 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mDstW = dstW;
 	mDstH = dstH;
 	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
+	mFps = mVidCap.get(CAP_PROP_FPS);
 	mTimeline.open(filePath.GetString(), mFrames);
 	mResume = -1;
 	mNext = 0;
@@ -45,6 +48,7 @@ int VidCapFrmSrc::GetFrameNum()
 
 void VidCapFrmSrc::Release()
 {
+	seek.stop();
 	if (IsAvailable())
 		mVidCap.release();
 
@@ -80,7 +84,19 @@ const struct qcsc_info* VidCapFrmSrc::GetColorSpace(const CString& pathName,
 
 bool VidCapFrmSrc::IsAvailable()
 {
-	return  mVidCap.isOpened();
+	return mSrcW >= 0;
+}
+
+bool VidCapFrmSrc::RequestSeek(long index, bool relative, std::function<void()> notify)
+{
+	const long next = mState == State::Read ? mNext : -1;
+	const bool continuing = relative && seek.pending() >= 0;
+	if (!seek.request(mVidCap, mTimeline, index, mFrames, next, relative, std::move(notify))) return false;
+	if (continuing && mNext == seek.pending()) return true;
+	mNext = seek.pending();
+	mState = State::Seek;
+	mFromStart = mNext == 0 || (mFromStart && next == mNext);
+	return true;
 }
 
 bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
@@ -94,14 +110,15 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 		mFromStart = false;
 		mState = State::Seek;
 	}
-	const bool seek = mState == State::Seek;
+	const bool seeking = mState == State::Seek;
 	mState = State::Failed;
-	const bool seekEnd = seek && mNext > 0 && mNext == mFrames - 1;
-	if (seek) {
+	const bool seekEnd = seeking && mNext > 0 && mNext == mFrames - 1;
+	if (seeking) {
 		long estimate = mFrames;
-		const bool loaded = seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, src, estimate) :
+		const bool loaded = seek.pending() >= 0 ? seek.take(src) :
+			seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, src, estimate) :
 			mTimeline.read(mVidCap, src, mNext);
-		if (!loaded) return false;
+		if (!loaded || src.empty()) return false;
 	} else {
 		if (!mVidCap.grab()) {
 			if (mNext > 0) {
@@ -146,5 +163,5 @@ bool VidCapFrmSrc::SkipScanFrame()
 
 double VidCapFrmSrc::GetFps()
 {
-	return mVidCap.get(cv::CAP_PROP_FPS);
+	return mFps;
 }

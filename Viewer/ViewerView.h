@@ -153,6 +153,10 @@ public:
 	// Play
 	AudioPlayer mAudioPlayer;
 	bool mIsPlaying;
+	bool mPlayAfterSeek = false;
+	long PendingVideoFrame() const;
+	void CompleteVideoSeek();
+	int RequestScene(long frame, bool play, bool relative = false);
 	ULONGLONG mPreKeyFrameStamp;
 	int mPlayFrameCount;
 	TIMECAPS mTc;

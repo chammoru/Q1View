@@ -3,6 +3,7 @@
 #include <opencv2/highgui/highgui.hpp>
 #include "FrmSrc.h"
 #include "QCvUtil.h"
+#include "VideoSeekWorker.h"
 
 class VidCapFrmSrc : public FrmSrc
 {
@@ -28,6 +29,8 @@ public:
 	bool OrdinalKnown() const { return mFromStart || mTimeline.indexed(); }
 	bool HasUncountedTail() const { return !mFromStart && mState == State::Read; }
 	bool SkipScanFrame();
+	bool RequestSeek(long index, bool relative, std::function<void()> notify);
+	q1::VideoSeekWorker seek;
 
 private:
 	enum class State { Read, Seek, Drained, Failed };
@@ -36,6 +39,7 @@ private:
 	long mResume = -1;
 	long mFrames = 0;
 	long mNext = 0;
+	double mFps = 0;
 	State mState = State::Read;
 	bool mFromStart = true;
 	int mSrcW, mSrcH, mDstW, mDstH;

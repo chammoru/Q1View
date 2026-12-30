@@ -158,6 +158,10 @@ bool CViewerDoc::QueueSource2View()
 	CMainFrame *pMainFrm = static_cast<CMainFrame *>(AfxGetMainWnd());
 	CViewerView *pView = static_cast<CViewerView *>(pMainFrm->GetActiveView());
 	SSafeCQ<BufferInfo> *newBuffer1Q = pView->mNewRgbBufferInfoQ;
+	// The UI also consumes this single-slot queue. Never wait for our own paint.
+	BufferInfo stale = {};
+	if (newBuffer1Q->try_pop(stale) && stale.addr)
+		mBufferPool->turn_back(stale.addr);
 	newBuffer1Q->push(bi);
 
 	return true;

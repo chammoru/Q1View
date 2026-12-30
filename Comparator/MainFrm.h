@@ -18,6 +18,7 @@
 #define POS_INFO_W            76
 
 #define WM_OPEN_PENDING_FILE  (WM_APP + 1)
+#define WM_COMPARATOR_SEEK_READY (WM_APP + 2)
 #define WM_RELOAD_PANE        (WM_USER + 100)
 
 #define COMPARER_DEF_W        (CANVAS_DEF_W + /* left */ \
@@ -35,6 +36,7 @@ enum ComparatorTimerID
 	CTI_ID_POS_INVALIDATE = 1,
 	CTI_ID_PLAY,
 	CTI_ID_SEQUENCE,
+	CTI_ID_SEEK,
 
 	CTI_ID_MAX,
 };

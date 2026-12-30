@@ -21,6 +21,7 @@
 #include "qimage_util.h"
 
 #include "FrmSrc.h"
+#include "VidCapFrmSrc.h"
 #include "Q1ViewVersion.h"
 
 #include <cmath>
@@ -49,6 +50,7 @@ static bool IsPlaybackTraceEnabled()
 
 #define WM_VIEWER_PLAY_TIMER (WM_APP + 1)
 #define WM_VIEWER_AUTOPLAY_VIDEO (WM_APP + 2)
+#define WM_VIEWER_SEEK_READY (WM_APP + 3)
 
 
 class CTransitionSnapshotCover {
@@ -844,9 +846,60 @@ long CViewerView::GetDuePlaybackFrameID(const CViewerDoc* pDoc) const
 		static_cast<long>(elapsedSeconds * GetEffectivePlaybackFps(pDoc));
 }
 
+static constexpr UINT_PTR VideoSeekTimer = 0x51A3;
+
+long CViewerView::PendingVideoFrame() const
+{
+	auto* video = dynamic_cast<VidCapFrmSrc*>(GetDocument()->mFrmSrc);
+	return video ? video->seek.requested() : -1;
+}
+
+int CViewerView::RequestScene(long frame, bool play, bool relative)
+{
+	auto* doc = GetDocument();
+	if (frame < 0 || frame >= doc->mFrames) return -1;
+	auto* video = dynamic_cast<VidCapFrmSrc*>(doc->mFrmSrc);
+	if (!video) return doc->SeekScene(frame);
+	if (mIsPlaying) KillPlayTimerSafe();
+	if (!SetTimer(VideoSeekTimer, 10, nullptr)) return -1;
+	if (!video->startSeek(frame, relative, [window = m_hWnd] {
+		::PostMessage(window, WM_VIEWER_SEEK_READY, 0, 0);
+	})) {
+		KillTimer(VideoSeekTimer);
+		return -1;
+	}
+	mPlayAfterSeek = play && frame < doc->mFrames - 1;
+	doc->mAutoplayAfterPresent = doc->mAutoplayMessagePending = false;
+	return frame;
+}
+
 void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 {
 	if (!pDoc->mFrmSrc || pDoc->mFrames <= 1) return;
+	if (auto* video = dynamic_cast<VidCapFrmSrc*>(pDoc->mFrmSrc)) {
+		if (video->seek.pending() >= 0) {
+			mPlayAfterSeek = true;
+			return;
+		}
+		if (video->needsPosition(pDoc->mCurFrameID)) {
+			RequestScene(pDoc->mCurFrameID, true);
+			return;
+		}
+		// Space can pause again before WM_PAINT. Reserve the queued seek
+		// pixels across queue reset without forcing a synchronous present.
+		BufferInfo queued = {};
+		if (mNewRgbBufferInfoQ->try_pop(queued)) {
+			if (queued.addr && queued.ID == pDoc->mCurFrameID) {
+				if (queued.addr != mStableRgbBufferInfo.addr)
+					mBufferPool->turn_back(mStableRgbBufferInfo.addr);
+				mStableRgbBufferInfo = queued;
+				mStaticScaleValid = false;
+				Invalidate(FALSE);
+			} else {
+				mNewRgbBufferInfoQ->push(queued);
+			}
+		}
+	}
 	pDoc->mPlayFrameID = pDoc->mCurFrameID;
 	mBufferQueue->set_next_id(pDoc->mCurFrameID + 1);
 
@@ -927,6 +980,11 @@ LRESULT CViewerView::OnAutoplayVideo(WPARAM wParam, LPARAM lParam)
 // a callback that might own a frame buffer.
 void CViewerView::KillPlayTimer()
 {
+	KillTimer(VideoSeekTimer);
+	mPlayAfterSeek = false;
+	if (auto* video = dynamic_cast<VidCapFrmSrc*>(GetDocument()->mFrmSrc)) {
+		if (video->seek.pending() >= 0) video->seek.stop();
+	}
 	if (!mIsPlaying)
 		return;
 
@@ -1685,7 +1743,7 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 	if (mRcProgress.PtInRect(point)) {
 		CViewerDoc* pDoc = GetDocument();
 		CMainFrame* pMainFrm = static_cast<CMainFrame*>(AfxGetMainWnd());
-		bool wasPlaying = false;
+		bool wasPlaying = mPlayAfterSeek;
 
 		if (mIsPlaying) {
 			wasPlaying = true;
@@ -1698,17 +1756,15 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 		int frameID = max(ROUND2I(R * pDoc->mFrames) - 1, 0);
 		int frameMax = static_cast<int>(pDoc->mFrames) - 1;
 		if (frameID > frameMax) frameID = frameMax;
-		if (pDoc->SeekScene(frameID) >= 0) {
-			mKeyProcessing = true;
+		if (RequestScene(frameID, wasPlaying) >= 0) {
+			mKeyProcessing = PendingVideoFrame() < 0;
 			Invalidate(FALSE);
 			ViewerSyncInputState input = {};
 			input.command = VIEWER_SYNC_SEEK_FRAME;
 			input.first = frameID;
 			pMainFrm->BroadcastSyncInput(input);
 		}
-		// QueueScene restores the displayed ID on failure. Play repositions
-		// the decoder there before starting the worker.
-		if (wasPlaying && pDoc->mCurFrameID < frameMax)
+		if (PendingVideoFrame() < 0 && wasPlaying && pDoc->mCurFrameID < frameMax)
 			SetPlayTimer(pDoc);
 	} else {
 		SetCapture();
@@ -2318,10 +2374,14 @@ void CViewerView::ApplyPlaybackState(bool play)
 	if (!pDoc || pDoc->mDocState == DOC_JUSTLOAD)
 		return;
 
+	if (PendingVideoFrame() >= 0) {
+		mPlayAfterSeek = play;
+		return;
+	}
 	if (play) {
 		if (!mIsPlaying) {
 			if (pDoc->mCurFrameID == pDoc->mFrames - 1 &&
-					pDoc->FirstScene() < 0) {
+					RequestScene(0, true) < 0) {
 				return;
 			}
 			SetPlayTimer(pDoc);
@@ -2344,11 +2404,11 @@ void CViewerView::ApplySyncInput(const ViewerSyncInputState &input)
 	int result = -1;
 	switch (input.command) {
 	case VIEWER_SYNC_SEEK_FRAME: {
-		bool wasPlaying = mIsPlaying;
-		if (wasPlaying)
+		bool wasPlaying = mIsPlaying || mPlayAfterSeek;
+		if (mIsPlaying)
 			KillPlayTimerSafe();
-		result = pDoc->SeekScene(static_cast<int>(input.first));
-		if (wasPlaying && pDoc->mCurFrameID < pDoc->mFrames - 1)
+		result = RequestScene(static_cast<int>(input.first), wasPlaying, input.second != 0);
+		if (PendingVideoFrame() < 0 && wasPlaying && pDoc->mCurFrameID < pDoc->mFrames - 1)
 			SetPlayTimer(pDoc);
 		break;
 	}
@@ -2419,15 +2479,17 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 	ViewerSyncInputState input = {};
 	int result = -1;
 	bool stoppedPlayback = false;
+	const long pending = PendingVideoFrame();
+	const long cursor = pending >= 0 ? pending : pDoc->mCurFrameID;
 
 	switch (nChar) {
 	case VK_LEFT:
 		if (!mIsPlaying)
-			result = pDoc->PrevScene();
+			result = RequestScene(cursor - 1, mPlayAfterSeek, true);
 		break;
 	case VK_RIGHT:
 		if (!mIsPlaying)
-			result = pDoc->NextScene();
+			result = RequestScene(cursor + 1, mPlayAfterSeek, true);
 		break;
 	case VK_HOME:
 		if (mIsPlaying) {
@@ -2435,7 +2497,7 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 			stoppedPlayback = true;
 		}
 		if (pDoc->mFrames > 1) {
-			result = pDoc->FirstScene();
+			result = RequestScene(0, false);
 		} else QueueFileKey(VK_HOME, false);
 		break;
 	case VK_END:
@@ -2444,7 +2506,7 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 			stoppedPlayback = true;
 		}
 		if (pDoc->mFrames > 1) {
-			result = pDoc->LastScene();
+			result = RequestScene(pDoc->mFrames - 1, false);
 		} else QueueFileKey(VK_END, false);
 		break;
 	case VK_PRIOR:
@@ -2477,10 +2539,13 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 		if (input.command == 0) {
 			input.command = VIEWER_SYNC_SEEK_FRAME;
 			input.first = result;
+			input.second = nChar == VK_LEFT || nChar == VK_RIGHT;
 		}
 		pMainFrm->BroadcastSyncInput(input);
-		mKeyProcessing = true;
-		Invalidate(FALSE);
+		mKeyProcessing = PendingVideoFrame() < 0;
+		// The completion message invalidates the new frame. Presenting the
+		// old one here first can cost an extra refresh on every key repeat.
+		if (mKeyProcessing) Invalidate(FALSE);
 	}
 
 	return true;
@@ -2506,7 +2571,7 @@ void CViewerView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 	if (!pDoc || pDoc->mDocState == DOC_JUSTLOAD)
 		goto OnKeyDefault;
 
-	if (mKeyProcessing)
+	if (mKeyProcessing && PendingVideoFrame() < 0)
 		return;
 
 	if (HandleNavigationKey(nChar))
@@ -2519,9 +2584,11 @@ void CViewerView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 		// An explicit user toggle supersedes any queued autoplay request.
 		pDoc->mAutoplayAfterPresent = false;
 		pDoc->mAutoplayMessagePending = false;
-		if (!mIsPlaying) {
+		if (PendingVideoFrame() >= 0) {
+			mPlayAfterSeek = !mPlayAfterSeek;
+		} else if (!mIsPlaying) {
 			if (pDoc->mCurFrameID == pDoc->mFrames - 1) {
-				int ret = pDoc->FirstScene();
+				int ret = RequestScene(0, true);
 				if (ret < 0)
 					break;
 			}
@@ -2533,7 +2600,7 @@ void CViewerView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 		{
 			ViewerSyncInputState input = {};
 			input.command = VIEWER_SYNC_PLAYBACK;
-			input.first = mIsPlaying ? TRUE : FALSE;
+			input.first = (mIsPlaying || mPlayAfterSeek) ? TRUE : FALSE;
 			pMainFrm->BroadcastSyncInput(input);
 		}
 		break;
@@ -2660,8 +2727,31 @@ LRESULT CViewerView::OnTypographyChanged(WPARAM, LPARAM)
 	return 0;
 }
 
+void CViewerView::CompleteVideoSeek()
+{
+	auto* doc = GetDocument();
+	auto* video = dynamic_cast<VidCapFrmSrc*>(doc->mFrmSrc);
+	if (video && video->seek.pending() >= 0 && !video->seek.complete()) return;
+	KillTimer(VideoSeekTimer);
+	const bool play = mPlayAfterSeek;
+	mPlayAfterSeek = false;
+	if (!video || video->seek.pending() < 0) return;
+	const long target = video->seek.pending();
+	const long requested = video->seek.requested();
+	const bool ok = doc->SeekScene(target) >= 0;
+	if (ok) Invalidate(FALSE);
+	if (requested != target) {
+		RequestScene(requested, play, true);
+		if (ok) UpdateWindow();
+		return;
+	}
+	if (play && (ok || target != doc->mCurFrameID) && doc->mCurFrameID < doc->mFrames - 1)
+		SetPlayTimer(doc);
+}
+
 void CViewerView::OnTimer(UINT_PTR nIDEvent)
 {
+	if (nIDEvent == VideoSeekTimer) { CompleteVideoSeek(); return; }
 	if (nIDEvent == FileLookupTimer) { CompleteFileLookup(); return; }
 	if (nIDEvent == SCALING_TOAST_TIMER) {
 		KillTimer(SCALING_TOAST_TIMER);
@@ -2674,6 +2764,10 @@ void CViewerView::OnTimer(UINT_PTR nIDEvent)
 
 LRESULT CViewerView::WindowProc(UINT message, WPARAM wp, LPARAM lp)
 {
+	if (message == WM_VIEWER_SEEK_READY) {
+		if (m_pDocument && PendingVideoFrame() >= 0) CompleteVideoSeek();
+		return 0;
+	}
 	if (message == WM_INITMENUPOPUP && !HIWORD(lp)) {
 		if (reinterpret_cast<HMENU>(wp) == mMouseMenu.GetSafeHmenu()) {
 			mMouseMenu.CheckMenuItem(ID_SELECTION_MODE, MF_BYCOMMAND | (mSelMode ? MF_CHECKED : MF_UNCHECKED));

@@ -346,14 +346,18 @@ void CPosInfoView::OnLButtonDown(UINT flags,CPoint point)
 	if (slots.empty() || point.x>=mWClient || point.y<mHeaderHeight || doc->mMaxFrames<=1) return;
 	int frame=(GetScrollPosition().y+point.y-mHeaderHeight)/(mPosLinesPerFrame+1);
 	if (frame<0 || frame>=doc->mMaxFrames) return;
-	if (point.x<mGutterWidth) { doc->KillPlayTimer(); doc->SetScenes(frame); }
+	if (point.x<mGutterWidth) {
+		doc->SetScenes(frame);
+		if (!doc->HasPendingSeek()) doc->KillPlayTimer();
+	}
 	else {
 		doc->mRequestedFrame=-1;
 		int col=(point.x-mGutterWidth)*(int)slots.size()/max(1,mWClient-mGutterWidth);
 		if (col<0 || col>=(int)slots.size()) return;
 		auto* pane=doc->mPane+slots[col];
 		if (frame>=pane->frames) return; // A missing frame is not the last frame.
-		doc->KillPlayTimer(); bool updated=false; doc->SetScene(frame,pane,updated);
+		bool updated=false; doc->SetScene(frame,pane,updated);
+		if (!doc->HasPendingSeek()) doc->KillPlayTimer();
 		doc->RefreshSelectionMetric();
 	}
 	doc->UpdateAllViews(nullptr); SetFocus();

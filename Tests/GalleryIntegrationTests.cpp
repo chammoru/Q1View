@@ -6,6 +6,7 @@
 #include "../Viewer/ViewerDoc.h"
 #include "../Viewer/ViewerView.h"
 #include "../Viewer/FrmSrc.h"
+#include "VideoSeekWorker.h"
 #include "../Viewer/Y4mReaderWin.h"
 #include "../Viewer/ThumbnailPane.h"
 #include "../Viewer/GalleryGridCanvas.h"
@@ -43,6 +44,13 @@ struct GalleryUiaEvents : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeCl
 };
 
 struct GalleryIntegrationTests {
+    // Separate CI processes share the same test profile.
+    struct ScopedAutoplay {
+        const bool previous = theApp.IsVideoAutoplayEnabled();
+        explicit ScopedAutoplay(bool enabled) { theApp.SetVideoAutoplayEnabled(enabled); }
+        ~ScopedAutoplay() { theApp.SetVideoAutoplayEnabled(previous); }
+    };
+
     FILE* report = nullptr;
     std::function<void()> afterMessage;
     static void PrepareInteractiveReview() {
@@ -1610,6 +1618,53 @@ struct GalleryIntegrationTests {
     }
 
     void IdleVideoTests(bool exhaustive) {
+        struct SlowCapture : cv::VideoCapture {
+            std::atomic<int> grabs{0};
+            int seeks = 0;
+            bool set(int property, double value) override {
+                if (property == cv::CAP_PROP_POS_FRAMES) ++seeks;
+                return cv::VideoCapture::set(property, value);
+            }
+            std::promise<void> resume;
+            bool grab() override {
+                if (++grabs == 1) resume.get_future().wait_for(std::chrono::seconds(5));
+                return cv::VideoCapture::grab();
+            }
+        } slow, steps;
+        const wchar_t* single = L"Tests\\fixtures\\vfr-single-gop.mp4";
+        q1::VideoTimeline positions;
+        positions.open(single, 1220);
+        q1::VideoSeekWorker worker;
+        Require(q1::openVideoCaptureW(slow, single) && worker.request(slow, positions, 1218, 1220),
+            "start slow decode");
+        Await([&] { return slow.grabs.load() > 0; }, "worker entered grab");
+        Require(worker.request(slow, positions, 2, 1220), "supersede slow request");
+        slow.resume.set_value();
+        Await([&] { return worker.complete(); }, "replacement decode completes");
+        cv::Mat result;
+        Require(worker.pending() == 2 && worker.take(result) && !result.empty() && slow.grabs < 20,
+            "cancel stale GOP walk before decoding the tail");
+        worker.stop();
+        Require(q1::openVideoCaptureW(steps, single) &&
+            worker.request(steps, positions, 0, 1220, 0, true), "start sequential step");
+        Await([&] { return steps.grabs.load() > 0; }, "first step in progress");
+        for (long i = 1; i <= 40; ++i) worker.request(steps, positions, i, 1220, -1, true);
+        steps.resume.set_value();
+        Await([&] { return worker.complete(); }, "step finishes despite key repeat");
+        Require(worker.pending() == 0 && worker.requested() == 40 && worker.take(result) &&
+            !result.empty(), "keep active step and only the latest repeat");
+        cv::VideoCapture referenceCap;
+        Require(q1::openVideoCaptureW(referenceCap, single), "open sequential step reference");
+        cv::Mat expectedStep;
+        for (int i = 0; i <= 41; ++i) {
+            if (!referenceCap.read(expectedStep)) Require(false, "decode sequential step reference");
+            if (i < 40) continue;
+            Require(worker.request(steps, positions, i, 1220, i == 40 ? 1 : 41, true), "queue forward step");
+            Await([&] { return worker.complete(); }, "forward step completes");
+            Require(worker.take(result) && steps.seeks == 0 && steps.grabs == i + 1 &&
+                cv::norm(expectedStep, result, cv::NORM_INF) == 0, "advance without GOP seek and preserve pixels");
+        }
+        worker.stop();
         struct TracedCapture : cv::VideoCapture {
             int seeks = 0;
             double hint = -1;
@@ -1761,6 +1816,20 @@ struct GalleryIntegrationTests {
                 doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(path));
                 Pump(.2);
                 Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
+                Require(view->RequestScene(24, true) == 24, "seek and resume before paint");
+                for (int i = 0; i < 1000 && !view->mIsPlaying; ++i) {
+                    view->CompleteVideoSeek();
+                    Sleep(2);
+                }
+                Require(view->mIsPlaying, "seek started playback without pumping paint");
+                view->KillPlayTimerSafe();
+                Pump(.1);
+                Require(doc->mCurFrameID == 24 && view->mStableRgbBufferInfo.ID == 24 &&
+                    capture.set(cv::CAP_PROP_POS_FRAMES, 0), "immediate pause preserves seek position");
+                for (int i = 0; i <= 24; ++i)
+                    if (!capture.read(decoded)) Require(false, "decode immediate pause reference");
+                Require(cv::norm(cv::Mat(64,96,CV_8UC3,view->mStableRgbBufferInfo.addr), decoded,
+                    cv::NORM_INF) == 0, "immediate pause preserves seek pixels");
                 Require(doc->SeekScene(42) == 42, "position before VFR pause");
                 Pump(.1);
                 view->SetPlayTimer(doc);
@@ -1772,6 +1841,12 @@ struct GalleryIntegrationTests {
                 for (long i = 0; i <= next; ++i)
                     if (!capture.read(decoded)) Require(false, "decode resume reference");
                 view->SetPlayTimer(doc);
+                // Do not pump playback ticks before inspecting the first queued frame.
+                for (int i = 0; i < 1000 && !view->mIsPlaying; ++i) {
+                    view->CompleteVideoSeek();
+                    Sleep(2);
+                }
+                Require(view->mIsPlaying, "asynchronous resume positioned");
                 BufferInfo first = {};
                 for (int i = 0; i < 1000 && !view->mBufferQueue->try_pop(first); ++i) Sleep(2);
                 const bool matches = first.addr && first.ID == next &&
@@ -1811,6 +1886,26 @@ struct GalleryIntegrationTests {
             Require(doc && doc->SeekScene(3662) == 3662, "seek inside long idle GOP");
             view->Invalidate(FALSE);
             Pump(.1);
+            const auto started = GetTickCount64();
+            for (int i = 0; i < 30; ++i) view->RequestScene(3600 + i, false);
+            view->SendMessage(WM_KEYDOWN, VK_RIGHT, 0);
+            view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+            view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+            fprintf(report, "Viewer seek burst dispatch: %llu ms\n", GetTickCount64() - started);
+            Require(view->PendingVideoFrame() == 3630 && doc->mCurFrameID == 3662,
+                "seek burst coalesces without changing displayed frame inline");
+            Await([&] { return view->PendingVideoFrame() < 0 && doc->mCurFrameID == 3630; },
+                "last seek and pending pause win");
+            Require(!view->mIsPlaying, "pending Space toggle preserved");
+            for (UINT key : {VK_LEFT, VK_RIGHT}) {
+                const long end = key == VK_LEFT ? 3590 : 3630;
+                for (int i = 0; i < 40; ++i) view->SendMessage(WM_KEYDOWN, key, 0);
+                Require(view->PendingVideoFrame() == end, "40 arrow repeats accumulate");
+                Await([&] { return view->PendingVideoFrame() < 0 && doc->mCurFrameID == end; },
+                    "repeated steps reach final requested frame");
+            }
+            view->RequestScene(3662, false);
+            Await([&] { return view->PendingVideoFrame() < 0; }, "restore idle position");
             view->SendMessage(WM_KEYDOWN, VK_LEFT, 0);
             Pump(.1);
             Require(doc->mCurFrameID == 3661, "step back inside idle GOP");
@@ -1826,6 +1921,11 @@ struct GalleryIntegrationTests {
                 Pump(.1);
                 Require(!view->mIsPlaying, "pause inside idle GOP");
             }
+            view->RequestScene(3700, true);
+            doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\audio-first-vfr.mp4"));
+            Pump(.15);
+            Require(doc && doc->mFrames == 20 && doc->mCurFrameID == 0 &&
+                !view->mIsPlaying && view->PendingVideoFrame() < 0, "replacement cancels pending video seek");
         }
 
         std::vector<uchar> movie = {
@@ -1920,6 +2020,14 @@ struct GalleryIntegrationTests {
                 CGdiObject::DeleteTempMap();
             }
         }
+        {
+            ScopedAutoplay autoplay(false);
+            Require(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-single-gop.mp4") != nullptr,
+                "open video before close");
+            Pump(.1);
+        }
+        Require(view->RequestScene(1218, true) == 1218 && view->PendingVideoFrame() == 1218,
+            "seek pending at close");
         if (!wcscmp(mode, L"WM_CLOSE")) ::SendMessage(window, WM_CLOSE, 0, 0);
         else if (!wcscmp(mode, L"SC_CLOSE")) ::SendMessage(window, WM_SYSCOMMAND, SC_CLOSE, 0);
         else if (!wcscmp(mode, L"ID_APP_EXIT")) ::SendMessage(window, WM_COMMAND, ID_APP_EXIT, 0);
@@ -2467,6 +2575,7 @@ struct GalleryIntegrationTests {
             fprintf(report,"Using synthetic 640x360 MJPEG video; this does not replace 4K long-GOP validation.\n");
         }
         {
+            ScopedAutoplay autoplay(true);
             Require(AfxGetApp()->OpenDocumentFile(video) != nullptr, "representative video opened");
             view = static_cast<CViewerView*>(frame->GetActiveView());
             doc = static_cast<CViewerDoc*>(frame->GetActiveDocument());
