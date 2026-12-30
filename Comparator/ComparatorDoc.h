@@ -148,8 +148,10 @@ public:
 	void MarkImgViewProcessing();
 	bool CheckImgViewProcessing();
 	bool SetScenes(long frameID);
-	void SetScene(long frameID, ComparatorPane* pane, bool& updated);
+	void SetScene(long frameID, ComparatorPane* pane, bool& updated, bool relative = false);
 	bool NextScenes();
+	bool HasPendingSeek() const;
+	bool PollVideoSeeks();
 	void setDstSize();
 	void ResetViewToFit();
 	bool isFixedResolution();

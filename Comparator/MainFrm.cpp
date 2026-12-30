@@ -374,6 +374,18 @@ CMainFrame::~CMainFrame()
 
 LRESULT CMainFrame::WindowProc(UINT message, WPARAM wp, LPARAM lp)
 {
+	if (message == WM_COMPARATOR_SEEK_READY) {
+		auto* doc = static_cast<CComparatorDoc*>(GetActiveDocument());
+		if (!doc || !doc->HasPendingSeek()) return 0;
+		// A posted completion outranks WM_PAINT. Let the lower-priority
+		// seek timer commit it if the previous pair hasn't painted yet.
+		for (int i = 0; i < mNumOfViews; ++i) {
+			auto* view = doc->mPane[i].pView;
+			if (view && view->GetUpdateRect(nullptr, FALSE)) return 0;
+		}
+		if (doc->PollVideoSeeks()) KillTimer(CTI_ID_SEEK);
+		return 0;
+	}
 	// MFC's PostNcDestroy deletes this frame; never touch members afterward.
 	if (message == WM_NCDESTROY) return CFrameWnd::WindowProc(message, wp, lp);
 	if (message && message == q1view::WindowsUiSharedThemeMessage()) {
@@ -635,6 +647,9 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 	FileScanThread *fileScanThread;
 
 	switch (nIDEvent) {
+	case CTI_ID_SEEK:
+		if (!pDoc || pDoc->PollVideoSeeks()) KillTimer(CTI_ID_SEEK);
+		return;
 	case CTI_ID_SEQUENCE:
 		if (!pDoc || !pDoc->PollSequences()) KillTimer(CTI_ID_SEQUENCE);
 		return;
@@ -665,6 +680,7 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
 
 		break;
 	case CTI_ID_PLAY:
+		if (!pDoc || pDoc->HasPendingSeek()) return;
 		bool isProcessing = pDoc->CheckImgViewProcessing();
 		if (isProcessing)
 			break;

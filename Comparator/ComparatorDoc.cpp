@@ -813,9 +813,48 @@ BOOL CComparatorDoc::OnOpenDocument(LPCTSTR lpszPathName)
 	return OpenMultiFiles(filenames);
 }
 
-void CComparatorDoc::SetScene(long frameID, ComparatorPane* pane, bool& updated)
+bool CComparatorDoc::HasPendingSeek() const
+{
+	for (int i = 0; i < IMG_VIEW_MAX; ++i) {
+		auto* video = dynamic_cast<VidCapFrmSrc*>(mPane[i].frmSrc);
+		if (video && video->seek.pending() >= 0) return true;
+	}
+	return false;
+}
+
+bool CComparatorDoc::PollVideoSeeks()
+{
+	// Commit a multi-pane seek in one UI turn, before computing metrics.
+	for (int i = 0; i < IMG_VIEW_MAX; ++i) {
+		auto* video = dynamic_cast<VidCapFrmSrc*>(mPane[i].frmSrc);
+		if (video && video->seek.pending() >= 0 && !video->seek.complete()) return false;
+	}
+	for (int i = 0; i < IMG_VIEW_MAX; ++i) {
+		auto* video = dynamic_cast<VidCapFrmSrc*>(mPane[i].frmSrc);
+		if (!video || video->seek.pending() < 0) continue;
+		const long target = video->seek.pending();
+		const long requested = video->seek.requested();
+		if (!ReadSource4View(&mPane[i]) && mIsPlaying) KillPlayTimer();
+		if (requested != target) {
+			bool updated = false;
+			SetScene(requested, &mPane[i], updated, true);
+		}
+	}
+	RefreshSelectionMetric();
+	UpdateAllViews(nullptr);
+	return !HasPendingSeek();
+}
+
+void CComparatorDoc::SetScene(long frameID, ComparatorPane* pane, bool& updated, bool relative)
 {
 	if (!pane->isAvail() || frameID < 0 || frameID >= pane->frames) return;
+	if (auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc)) {
+		auto* main = AfxGetMainWnd();
+		if (main->SetTimer(CTI_ID_SEEK, 10, nullptr) && video->RequestSeek(frameID, relative,
+			[window = main->GetSafeHwnd()] { ::PostMessage(window, WM_COMPARATOR_SEEK_READY, 0, 0); }))
+			updated = true;
+		return;
+	}
 	if (!pane->SetNextFrameID(frameID)) return;
 	updated = ReadSource4View(pane) || updated;
 }
@@ -831,10 +870,12 @@ bool CComparatorDoc::OffsetScenes(long offset)
 		if (!pane->isAvail())
 			continue;
 
-		SetScene(pane->curFrameID + offset, pane, updated);
+		auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc);
+		const long cursor = video && video->seek.pending() >= 0 ? video->seek.requested() : pane->curFrameID;
+		SetScene(cursor + offset, pane, updated, true);
 	}
 
-	RefreshSelectionMetric();
+	if (!HasPendingSeek()) RefreshSelectionMetric();
 	return updated;
 }
 
@@ -857,6 +898,7 @@ bool CComparatorDoc::SetScenes(long frameID)
 
 bool CComparatorDoc::NextScenes()
 {
+	if (HasPendingSeek()) return false;
 	CMainFrame* pMainFrm = static_cast<CMainFrame*>(AfxGetMainWnd());
 	bool updated = false;
 
@@ -870,6 +912,10 @@ bool CComparatorDoc::NextScenes()
 		// one frame per tick even when the displayed counter has saturated.
 		auto* video = dynamic_cast<VidCapFrmSrc*>(pane->frmSrc);
 		if (pane->curFrameID < pane->frames - 1 || (video && video->HasUncountedTail())) {
+			if (video && video->Failed()) {
+				SetScene(pane->curFrameID + 1, pane, updated);
+				continue;
+			}
 			const long before = pane->curFrameID;
 			const bool loaded = ReadSource4View(pane);
 			if ((video && loaded) || before != pane->curFrameID) updated = true;
@@ -910,7 +956,7 @@ void CComparatorDoc::TogglePlay()
 	CMainFrame *pMainFrm = static_cast<CMainFrame *>(AfxGetMainWnd());
 	mIsPlaying = true;
 	pMainFrm->SetTimer(CTI_ID_PLAY, ROUND2I((1000 / mFps) - FPS_ADJUSTMENT), NULL);
-	if (NextScenes()) return;
+	if (HasPendingSeek() || NextScenes()) return;
 	for (int i = 0; i < pMainFrm->mNumOfViews; ++i) {
 		auto* video = dynamic_cast<VidCapFrmSrc*>(mPane[i].frmSrc);
 		if (video && video->Failed()) {

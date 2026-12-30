@@ -182,7 +182,9 @@ void CFrmsInfoView::OnLButtonDown(UINT flags,CPoint pt)
 		GetDocument()->SelectComparison(t);
 		if (mPlots[t-1].PtInRect(pt)) {
 			long frame=(long)(mFirstFrame+(mFrameSpan-1)*(pt.x-mPlots[t-1].left)/max(1,mPlots[t-1].Width()-1));
-			GetDocument()->KillPlayTimer(); GetDocument()->SetScenes(frame); GetDocument()->UpdateAllViews(nullptr);
+			GetDocument()->SetScenes(frame);
+			if (!GetDocument()->HasPendingSeek()) GetDocument()->KillPlayTimer();
+			GetDocument()->UpdateAllViews(nullptr);
 		}
 		SetFocus(); return;
 	}

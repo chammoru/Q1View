@@ -374,11 +374,31 @@ int RunComparerTypographyTests() {
 				Check(reference.size() == size_t(count) && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
 				auto& pane = doc->mPane[0];
 				Check(pane.origSceneSize == videoPixels.size(), "VFR comparison uses source dimensions");
+				doc->SetScenes(12);
+				doc->OffsetScenes(1);
+				doc->TogglePlay();
+				doc->TogglePlay();
+				const auto seekDeadline = GetTickCount64() + 5000;
+				while (doc->HasPendingSeek() && GetTickCount64() < seekDeadline) Pump(10);
+				Check(!doc->HasPendingSeek() && !doc->mIsPlaying && pane.curFrameID == 13 &&
+					doc->mPane[1].curFrameID == 13, "Comparator coalesces steps and respects pending pause");
 				auto matches = [&](int i) {
 					return i < count && std::equal(reference[i].begin(), reference[i].end(), pane.origBuf);
 				};
+				for (int delta : {1, -1}) {
+					const int end = delta > 0 ? 53 : 13;
+					for (int i = 0; i < 40; ++i) doc->OffsetScenes(delta);
+					const auto deadline = GetTickCount64() + 5000;
+					while (doc->HasPendingSeek() && GetTickCount64() < deadline) Pump(10);
+					Check(!doc->HasPendingSeek() && pane.curFrameID == end && matches(end) &&
+						doc->mPane[1].curFrameID == end, "repeat steps commit both panes at the latest target");
+				}
 				for (int index : {count/2, count-36, count-18, count-2, 0}) {
-					Check(doc->SetScenes(index) && pane.curFrameID == index &&
+					doc->SetScenes(count-1);
+					Check(doc->SetScenes(index) && doc->HasPendingSeek(), "queue latest Comparator position");
+					const auto limit = GetTickCount64() + 5000;
+					while (doc->HasPendingSeek() && GetTickCount64() < limit) Pump(10);
+					Check(!doc->HasPendingSeek() && pane.curFrameID == index && doc->mPane[1].curFrameID == index &&
 						pane.ordinalKnown, "VFR indexed seek has a verified ordinal");
 					int actual = 0;
 					while (actual < count && !matches(actual)) ++actual;
@@ -401,6 +421,7 @@ int RunComparerTypographyTests() {
 					Check(scan.ReadScanFrame(index, [] { return false; }) && scan.ordinalKnown &&
 						std::equal(reference[index].begin(), reference[index].end(), scan.origBuf),
 						"VFR metric scan gaps preserve exact ordinals");
+				doc->SetScenes(count - 2); // Replace both sources while completion is pending.
 			}
 			wchar_t temp[MAX_PATH];
 			GetTempPathW(MAX_PATH, temp);

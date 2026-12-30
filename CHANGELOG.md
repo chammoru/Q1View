@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+### Changed
+
+- Windows Viewer and Comparator: seek through videos in the background and show the latest requested frame when navigating rapidly.
+
 ---
 
 ## [2.8.8] — 2026-12-30
