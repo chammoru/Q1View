@@ -208,6 +208,25 @@ bool openVideoCaptureW(VideoCapture &capture, const wstring &filename)
 	return capture.open(filenameUtf8) && capture.isOpened();
 }
 
+// A successful set() can leave the decoder past EOF on VFR input. Retry
+// from earlier anchors, bounding the extra grabs on the UI thread. Only
+// an anchor at zero guarantees the requested ordinal.
+bool readVideoFrameAt(VideoCapture& capture, Mat& frame, long index)
+{
+	if (index < 0) return false;
+	for (long back : {0L, 16L, 64L, 128L}) {
+		const long start = index > back ? index - back : 0;
+		if (capture.set(CAP_PROP_POS_FRAMES, start)) {
+			long remaining = index - start;
+			while (remaining && capture.grab()) --remaining;
+			if (!remaining && capture.grab())
+				return capture.retrieve(frame) && !frame.empty();
+		}
+		if (!start) break;
+	}
+	return false;
+}
+
 // FFmpeg converts frame indices to timestamps using average FPS. On VFR
 // inputs even a successful seek can land before or beyond the final frame.
 bool readLastVideoFrame(VideoCapture& capture, Mat& frame, long& count)
@@ -218,7 +237,8 @@ bool readLastVideoFrame(VideoCapture& capture, Mat& frame, long& count)
 		if (capture.set(CAP_PROP_POS_FRAMES, start)) {
 			Mat current, last;
 			long decoded = 0;
-			while (capture.read(current)) {
+			while (capture.grab()) {
+				if (!capture.retrieve(current) || current.empty()) return false;
 				std::swap(last, current);
 				++decoded;
 			}

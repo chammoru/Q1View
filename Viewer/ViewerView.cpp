@@ -1345,15 +1345,21 @@ void CViewerView::OnDraw(CDC *pDC)
 	memDC.FillSolidRect(CRect(0, 0, mWClient, mHClient), Q1UI_COLOR_CANVAS_BG);
 
 	bool stopAfterPresent = false;
+	auto finishVideo = [&] {
+		if (!pDoc->mFrmSrc || !pDoc->mFrmSrc->isVideo()) return;
+		// After a timestamp seek only the pixels, not the running index, identify EOF.
+		const long count = mPlaybackStartFrameID == 0 ?
+			min(pDoc->mFrames, mStableRgbBufferInfo.ID + 1L) : pDoc->mFrames;
+		if (!pDoc->mFrmSrc->EndPlayback(count)) return;
+		pDoc->mFrames = count;
+		mStableRgbBufferInfo.ID = pDoc->mFrames - 1;
+	};
 	BufferInfo bi;
 	bool ok = mNewRgbBufferInfoQ->try_pop(bi);
 	if (ok && (bi.addr != mStableRgbBufferInfo.addr || bi.ID != mStableRgbBufferInfo.ID)) {
 		mStaticScaleValid = false;
 		if (bi.ID == MSG_QUIT) {
-			if (pDoc->mFrmSrc && pDoc->mFrmSrc->isVideo()) {
-				pDoc->mFrames = mStableRgbBufferInfo.ID + 1;
-				pDoc->mFrmSrc->EndPlayback(pDoc->mFrames);
-			}
+			finishVideo();
 			KillPlayTimerSafe();
 			pDoc->RefreshNativePixelSource();
 		} else {
@@ -1365,10 +1371,7 @@ void CViewerView::OnDraw(CDC *pDC)
 				PrintPlaySpeed(pDoc->mFps);
 
 			stopAfterPresent = mPlaybackEndPending;
-			if (stopAfterPresent && pDoc->mFrmSrc && pDoc->mFrmSrc->isVideo()) {
-				pDoc->mFrames = bi.ID + 1;
-				pDoc->mFrmSrc->EndPlayback(pDoc->mFrames);
-			}
+			if (stopAfterPresent) finishVideo();
 			mPlaybackEndPending = false;
 		}
 	}
@@ -1421,8 +1424,10 @@ void CViewerView::OnDraw(CDC *pDC)
 		DrawBoxInfo(&memDC);
 
 	// progressive
+	// Keep the queue index monotonic even when VFR decoding outlasts the estimate.
+	const long displayID = min(long(mStableRgbBufferInfo.ID), pDoc->mFrames - 1);
 	if (pDoc->mFrames > 1)
-		ProgressiveDraw(&memDC, pDoc, mStableRgbBufferInfo.ID);
+		ProgressiveDraw(&memDC, pDoc, displayID);
 
 	DrawScalingToast(&memDC);
 
@@ -1441,7 +1446,7 @@ void CViewerView::OnDraw(CDC *pDC)
 		mTracePresentTicks += presentEnd.QuadPart - presentStart.QuadPart;
 	}
 
-	pDoc->mCurFrameID = mStableRgbBufferInfo.ID;
+	pDoc->mCurFrameID = displayID;
 	if (!pDC->IsPrinting()) static_cast<CMainFrame*>(GetParentFrame())->UpdateViewerStatus();
 
 	// Defer autoplay until the first valid RGB buffer has been fully presented.
@@ -1701,8 +1706,9 @@ void CViewerView::OnLButtonDown(UINT nFlags, CPoint point)
 			input.first = frameID;
 			pMainFrm->BroadcastSyncInput(input);
 		}
-
-		if (wasPlaying && frameID < frameMax)
+		// QueueScene restores the displayed ID on failure. Play repositions
+		// the decoder there before starting the worker.
+		if (wasPlaying && pDoc->mCurFrameID < frameMax)
 			SetPlayTimer(pDoc);
 	} else {
 		SetCapture();
@@ -2342,7 +2348,7 @@ void CViewerView::ApplySyncInput(const ViewerSyncInputState &input)
 		if (wasPlaying)
 			KillPlayTimerSafe();
 		result = pDoc->SeekScene(static_cast<int>(input.first));
-		if (wasPlaying)
+		if (wasPlaying && pDoc->mCurFrameID < pDoc->mFrames - 1)
 			SetPlayTimer(pDoc);
 		break;
 	}

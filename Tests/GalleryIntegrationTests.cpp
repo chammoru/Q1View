@@ -1609,9 +1609,101 @@ struct GalleryIntegrationTests {
         // playback and GPU recreation. These checks exercise live zoom labels.
     }
 
+    void IdleVideoTests(bool exhaustive) {
+        struct TracedCapture : cv::VideoCapture {
+            int seeks = 0;
+            double hint = -1;
+            int delayAfter = 0;
+            bool grab() override {
+                if (delayAfter > 0 && --delayAfter == 0) Sleep(550);
+                return cv::VideoCapture::grab();
+            }
+            bool set(int property, double value) override {
+                if (property == cv::CAP_PROP_POS_FRAMES) {
+                    ++seeks;
+                    hint = value;
+                }
+                return cv::VideoCapture::set(property, value);
+            }
+        };
+        auto verifyHint = [this](const wchar_t* file, int count, int index, int hint, bool slow = false) {
+            TracedCapture decoder;
+            q1::VideoTimeline timeline;
+            timeline.open(file, count);
+            Require(timeline.indexed() && q1::openVideoCaptureW(decoder, file), "open seek hint fixture");
+            cv::Mat expected, actual;
+            for (int n = 0; n <= index; ++n)
+                if (!decoder.grab()) Require(false, "grab seek hint reference");
+            Require(decoder.retrieve(expected), "retrieve seek hint reference");
+            decoder.seeks = 0;
+            // Delay only the seek, not the sequential reference decode.
+            decoder.delayAfter = slow ? 1024 : 0;
+            Require(timeline.read(decoder, actual, index) && decoder.seeks == 1 &&
+                (hint < 0 || decoder.hint == hint) && decoder.delayAfter == 0 &&
+                cv::norm(expected, actual, cv::NORM_INF) == 0, slow ?
+                "slow GOP seek completes after 500 ms" : "one seek reaches requested pixels with expected hint");
+        };
+        for (int i : {60, 61, 76, 77, 149})
+            verifyHint(L"Tests\\fixtures\\cfr-gop.mp4", 150, i, i);
+        verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0);
+        verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0, true);
+        verifyHint(L"Tests\\fixtures\\vfr-lt.mp4", 390, 291, -1);
+        verifyHint(L"Tests\\fixtures\\vfr-idle-middle.mp4", 7320, 76, 0);
+        const wchar_t* path = L"Tests\\fixtures\\vfr-idle-middle.mp4";
+        q1::VideoTimeline timeline;
+        timeline.open(path, 7320);
+        cv::VideoCapture cap;
+        Require(timeline.indexed() && q1::openVideoCaptureW(cap, path), "index 60/1/60 Hz VFR recording");
+        std::vector<cv::Mat> reference;
+        cv::Mat frame;
+        while (cap.read(frame)) reference.push_back(frame.clone());
+        Require(reference.size() == 7320, "decode complete idle recording");
+        int failed = 0, wrong = 0, skipped = 0;
+        for (int i = 0; i < 7320; ++i) {
+            if (!exhaustive && i != 0 && i != 7319 && (i < 3599 || i > 3790)) continue;
+            if (!timeline.read(cap, frame, i)) {
+                ++failed;
+                fprintf(report, "seek failed: %d\n", i);
+                continue;
+            }
+            if (cv::norm(frame, reference[i], cv::NORM_INF) != 0) ++wrong;
+            if (i < 7319 && (!cap.read(frame) || cv::norm(frame, reference[i+1], cv::NORM_INF) != 0))
+                ++skipped;
+        }
+        fprintf(report, "Idle seek failures=%d wrong=%d skipped=%d\n", failed, wrong, skipped);
+        Require(!failed && !wrong && !skipped, "idle seeks match sequential pixels and successors");
+    }
+
     void ImageProbeTests() {
+        if (GetEnvironmentVariableW(L"Q1VIEW_PROBE_ONLY", nullptr, 0))
+            IdleVideoTests(GetEnvironmentVariableW(L"Q1VIEW_IDLE_ALL", nullptr, 0) != 0);
+        struct UnreadableSeek : cv::VideoCapture {
+            int attempts = 0;
+            bool set(int, double) override { ++attempts; return true; }
+            bool grab() override { return false; }
+        } unavailable;
+        cv::Mat previous(1, 1, CV_8UC3, cv::Scalar::all(42));
+        Require(!q1::readVideoFrameAt(unavailable, previous, 1000000) &&
+            unavailable.attempts > 1 && unavailable.attempts <= 4 && previous.data[0] == 42,
+            "failed video seek bounds retries and retains the previous pixels");
+
         // Audio stream 0, H.264 stream 1: 10 frames at 30 Hz followed by 10 at 6 Hz.
         cv::VideoCapture capture;
+        for (auto path : {L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4"}) {
+            q1::VideoTimeline timeline;
+            timeline.open(path, 390);
+            Require(timeline.indexed() && q1::openVideoCaptureW(capture, path), "index VFR counterexample");
+            std::vector<cv::Mat> reference;
+            cv::Mat pixel;
+            while (capture.read(pixel)) reference.push_back(pixel.clone());
+            Require(reference.size() == 390, "decode 390 VFR frames");
+            for (int i : {195, 300, 340, 370, 385, 1, 388}) {
+                Require(timeline.read(capture, pixel, i) && cv::norm(pixel, reference[i], cv::NORM_INF) == 0,
+                    "VFR seek matches exact requested ordinal");
+                Require(capture.read(pixel) && cv::norm(pixel, reference[i+1], cv::NORM_INF) == 0,
+                    "VFR resume returns immediate successor");
+            }
+        }
         Require(q1::openVideoCaptureW(capture, L"Tests\\fixtures\\audio-first-vfr.mp4"), "open VFR fixture");
         long frames = static_cast<long>(capture.get(cv::CAP_PROP_FRAME_COUNT));
         cv::Mat decoded, expected, last;
@@ -1657,6 +1749,83 @@ struct GalleryIntegrationTests {
             for (int i = 0; i < 100 && view->mIsPlaying; ++i) Pump(.05);
             Require(!view->mIsPlaying && doc->mFrames == 20 && doc->mCurFrameID == 19,
                 "early playback EOF aligns the progress range and duration with the last frame");
+
+            // Dense prefix and dense suffix exercise opposite directions of seek drift.
+            auto checkPlayback = [&](const wchar_t* path) {
+                Require(q1::openVideoCaptureW(capture, path), "open longer VFR fixture");
+                received = 0;
+                while (capture.read(decoded)) {
+                    decoded.copyTo(expected);
+                    ++received;
+                }
+                doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(path));
+                Pump(.2);
+                Require(doc && doc->mFrames == received && received == 90, "open 90-frame VFR video");
+                Require(doc->SeekScene(42) == 42, "position before VFR pause");
+                Pump(.1);
+                view->SetPlayTimer(doc);
+                Pump(.25);
+                view->KillPlayTimerSafe();
+                const long next = doc->mCurFrameID + 1;
+                Require(next > 43 && next < received && capture.set(cv::CAP_PROP_POS_FRAMES, 0),
+                    "pause within VFR playback");
+                for (long i = 0; i <= next; ++i)
+                    if (!capture.read(decoded)) Require(false, "decode resume reference");
+                view->SetPlayTimer(doc);
+                BufferInfo first = {};
+                for (int i = 0; i < 1000 && !view->mBufferQueue->try_pop(first); ++i) Sleep(2);
+                const bool matches = first.addr && first.ID == next &&
+                    cv::norm(cv::Mat(64,96,CV_8UC3,first.addr), decoded, cv::NORM_INF) == 0;
+                if (first.addr) view->mBufferPool->turn_back(first.addr);
+                view->KillPlayTimerSafe();
+                Require(matches, "Viewer resumes at exact VFR successor after worker read-ahead");
+                const double fps = doc->mFps;
+                auto playToEnd = [&] {
+                    view->SetPlayTimer(doc);
+                    for (int i = 0; i < 120 && view->mIsPlaying; ++i) Pump(.05);
+                    Require(!view->mIsPlaying && doc->mCurFrameID == received-1 &&
+                        doc->mFrames == received && doc->mFps == fps &&
+                        doc->mFrmSrc->CalNumFrame(doc) == received, "VFR EOF preserves duration and ends at full progress");
+                    cv::Mat displayed(64,96,CV_8UC3,view->mStableRgbBufferInfo.addr);
+                    Require(cv::norm(displayed, expected, cv::NORM_INF) == 0, "VFR playback presents last decoded pixels");
+                };
+                const auto mid = view->mRcProgress.CenterPoint();
+                view->SendMessage(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(mid.x, mid.y));
+                Pump(.1);
+                Require(doc->mCurFrameID > 0 && doc->mCurFrameID < received-1, "seek inside VFR clip");
+                playToEnd();
+                for (int index : {54, 72, 88}) {
+                    Require(doc->SeekScene(index) == index, "VFR late seek returns a decoded frame");
+                    Pump(.1);
+                    playToEnd();
+                }
+                view->SendMessage(WM_KEYDOWN, VK_HOME, 0);
+                Pump(.1);
+                playToEnd();
+                Require(doc->mPlayFrameID + 1 == received, "Home replay decodes every VFR frame");
+            };
+            checkPlayback(L"Tests\\fixtures\\seek-vfr.mp4");
+            checkPlayback(L"Tests\\fixtures\\seek-vfr-reverse.mp4");
+            doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-idle-middle.mp4"));
+            Pump(.2);
+            Require(doc && doc->SeekScene(3662) == 3662, "seek inside long idle GOP");
+            view->Invalidate(FALSE);
+            Pump(.1);
+            view->SendMessage(WM_KEYDOWN, VK_LEFT, 0);
+            Pump(.1);
+            Require(doc->mCurFrameID == 3661, "step back inside idle GOP");
+            view->SendMessage(WM_KEYDOWN, VK_RIGHT, 0);
+            Pump(.1);
+            Require(doc->mCurFrameID == 3662, "step forward inside idle GOP");
+            for (int pass = 0; pass < 2; ++pass) {
+                const long before = doc->mCurFrameID;
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Pump(.25);
+                Require(view->mIsPlaying && doc->mCurFrameID > before, "play inside idle GOP");
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Pump(.1);
+                Require(!view->mIsPlaying, "pause inside idle GOP");
+            }
         }
 
         std::vector<uchar> movie = {

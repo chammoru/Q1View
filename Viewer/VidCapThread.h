@@ -24,7 +24,11 @@ public:
 	bool supportsDirectRgbLoadWithRotation() const { return mToneMapHlg; }
 	bool loadRgbBuf(long frameID, BYTE *buf);
 	void cancelFrameReservation(long frameID);
+	bool drained() const { return mDrained; }
 
+private:
+	bool readFrame(cv::Mat& frame);
+	bool mDrained = false;
 	cv::VideoCapture &mVidCap;
 	bool &mToneMapHlg;
 };

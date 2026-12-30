@@ -118,8 +118,8 @@ bool LpipsScanThread::threadLoop()
 
 			bool decoded[4] = {};
 			for (int i = 0; i < 4; i++) if (needed[i]) {
-				decoded[i] = scanInfo[i].isAvail() && scanInfo[i].frmSrc->SetNextFrameID(frameID)
-					&& scanInfo[i].FillSceneBuf(scanInfo[i].origBuf);
+				decoded[i] = scanInfo[i].ReadScanFrame(frameID, [this] { return exitPending(); });
+				if (exitPending()) goto cleanup;
 				if (!decoded[i]) continue;
 				int bufOff2 = 0, bufOff3 = 0;
 				scanInfo[i].csLoadInfo(m_w, m_h, &bufOff2, &bufOff3);

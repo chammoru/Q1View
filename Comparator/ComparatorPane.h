@@ -36,6 +36,8 @@ struct SQPane
 	bool disableImageSequence;
 	std::shared_ptr<const ImageSequence> sequence;
 	bool rgbValid = false, yuvValid = false;
+	bool ordinalKnown = true;
+	unsigned videoRevision = 0;
 
 	inline SQPane()
 	: origSceneSize(0)
@@ -143,15 +145,34 @@ struct SQPane
 
 	inline bool FillSceneBuf(BYTE* origBuf) {
 		if (!isAvail()) return false;
-		rgbValid = yuvValid = false;
 		long candidateCurFrameID = frmSrc->GetNextFrameID();
 		bool ok = frmSrc->FillSceneBuf(origBuf);
 		if (ok) {
+			rgbValid = yuvValid = false;
+			auto* video = dynamic_cast<VidCapFrmSrc*>(frmSrc);
+			ordinalKnown = !video || video->OrdinalKnown();
+			if (video) ++videoRevision;
 			// Lazy still-image advance can skip missing files or retain the anchor.
 			auto* image = dynamic_cast<MatFrmSrc*>(frmSrc);
 			curFrameID = image ? image->DeliveredFrameID() : candidateCurFrameID;
 		}
 		return ok;
+	}
+
+	// Scans can skip cached ranges. Walk those gaps in decode order so a
+	// timestamp seek never populates an ordinal-indexed metric cache.
+	template<class Cancelled>
+	bool ReadScanFrame(long index, Cancelled cancelled) {
+		if (!isAvail()) return false;
+		if (auto* video = dynamic_cast<VidCapFrmSrc*>(frmSrc)) {
+			if (video->GetNextFrameID() > index || !video->FromStart() || video->Drained() || video->Failed()) {
+				if (!video->SetNextFrameID(0) || !FillSceneBuf(origBuf)) return false;
+				if (!index) return true;
+			}
+			while (video->GetNextFrameID() < index)
+				if (cancelled() || !video->SkipScanFrame()) return false;
+		}
+		return frmSrc->SetNextFrameID(index) && FillSceneBuf(origBuf);
 	}
 };
 

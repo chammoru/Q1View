@@ -113,8 +113,8 @@ bool FileScanThread::threadLoop()
 			bool decoded[4] = {};
 			for (int i = 0; i < 4; ++i) if (needed[i] && !exitPending()) {
 				auto& scan = mScanInfo[i];
-				decoded[i] = scan.isAvail() && scan.frmSrc->SetNextFrameID(mCurFrameID)
-					&& scan.FillSceneBuf(scan.origBuf);
+				decoded[i] = scan.ReadScanFrame(mCurFrameID, [this] { return exitPending(); });
+				if (exitPending()) return false;
 				SMutex::Autolock lock(mFrmCmpInfoLock);
 				if (decoded[i]) ++mDecodeCounts[i];
 			}
@@ -176,7 +176,7 @@ void FileScanThread::MeasureCurrent(const CurrentComparisonRequest& req, int t)
 				result.state = _T("Preparing");
 			} else {
 				double cached[QPLANES];
-				const bool aligned=a->curFrameID==b->curFrameID;
+				const bool aligned=a->ordinalKnown && b->ordinalKnown && a->curFrameID==b->curFrameID;
 				double value = aligned && copyMetrics(a->curFrameID,req.metric,cached,t) ? cached[0] :
 					LpipsEngine::getInstance().distance(a->rgbBuf, b->rgbBuf,
 					req.width, req.height, ROUNDUP_DWORD(req.width) * 3);

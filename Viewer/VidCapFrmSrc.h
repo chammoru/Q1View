@@ -54,6 +54,7 @@ public:
 		q1::ReadVideoDisplayRotation(filePath.GetString(), mMetadataRotation);
 
 		mFrames = static_cast<long>(mVidCap.get(cv::CAP_PROP_FRAME_COUNT));
+		mTimeline.open(filePath.GetString(), mFrames);
 
 		return true;
 	}
@@ -82,19 +83,17 @@ public:
 	virtual inline bool LoadOrigBuf(CViewerDoc *pDoc, BYTE *buf)
 	{
 		const bool seekEnd = pDoc->mCurFrameID == mFrames - 1 && pDoc->mCurFrameID > 0;
-		if (!seekEnd && pDoc->mCurFrameID != mNextFrame) {
-			bool ok = mVidCap.set(cv::CAP_PROP_POS_FRAMES, pDoc->mCurFrameID);
-			if (!ok)
-				return false;
-		}
 
 		int w = pDoc->mW, h = pDoc->mH;
 		if (pDoc->mRot == QROT_090 || pDoc->mRot == QROT_270)
 			QSWAP(w, h);
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
-		bool ok = (seekEnd ? q1::readLastVideoFrame(mVidCap, matTemp, mFrames) :
-			mVidCap.read(matTemp)) && !matTemp.empty() &&
+		long estimate = mFrames;
+		const bool read = seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
+			pDoc->mCurFrameID == mNextFrame ? mVidCap.read(matTemp) :
+			mTimeline.read(mVidCap, matTemp, pDoc->mCurFrameID);
+		bool ok = read && !matTemp.empty() &&
 			matTemp.cols == w && matTemp.rows == h && matTemp.type() == CV_8UC3;
 		if (!ok) {
 			mNextFrame = -1;
@@ -128,18 +127,20 @@ public:
 
 	virtual inline bool SetFramePos(CViewerDoc *pDoc, long id)
 	{
-		if (id >= mFrames)
-			return false;
-
-		if (!mVidCap.set(cv::CAP_PROP_POS_FRAMES, id))
-			return false;
-
-		mNextFrame = id;
-		return true;
+		// The worker may have read ahead. Reposition lazily on the next load
+		// or resume, not when pausing just before another seek.
+		if (id != mNextFrame) mNextFrame = -1;
+		return id >= 0 && id < mFrames;
 	}
 
 	virtual inline bool Play(CViewerDoc *pDoc)
 	{
+		if (mNextFrame != pDoc->mCurFrameID + 1) {
+			cv::Mat current;
+			if (!mTimeline.read(mVidCap, current, pDoc->mCurFrameID))
+				return false;
+		}
+		mNextFrame = -1;
 		bool ok = mVidCapThread->setup(pDoc);
 		ASSERT(ok);
 		if (!ok)
@@ -150,9 +151,11 @@ public:
 	}
 
 	virtual bool isVideo() const override { return true; }
-	void EndPlayback(long count) override {
+	bool EndPlayback(long count) override {
+		if (!mVidCapThread->drained()) return false;
 		if (count > 0 && count < mFrames) mFrames = count;
 		mNextFrame = -1;
+		return true;
 	}
 	virtual bool usesHlgToneMapping() const override { return mToneMapHlg; }
 
@@ -171,6 +174,7 @@ public:
 	}
 
 private:
+	q1::VideoTimeline mTimeline;
 	cv::VideoCapture mVidCap;
 	long mNextFrame;
 	long mFrames;

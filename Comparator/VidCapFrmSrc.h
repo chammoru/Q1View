@@ -2,6 +2,7 @@
 #include <opencv2/core/core.hpp>
 #include <opencv2/highgui/highgui.hpp>
 #include "FrmSrc.h"
+#include "QCvUtil.h"
 
 class VidCapFrmSrc : public FrmSrc
 {
@@ -21,11 +22,21 @@ public:
 	virtual long GetNextFrameID();
 	virtual bool SetNextFrameID(long frameID);
 	virtual double GetFps();
+	bool Drained() const { return mState == State::Drained; }
+	bool Failed() const { return mState == State::Failed; }
+	bool FromStart() const { return mFromStart; }
+	bool OrdinalKnown() const { return mFromStart || mTimeline.indexed(); }
+	bool HasUncountedTail() const { return !mFromStart && mState == State::Read; }
+	bool SkipScanFrame();
 
 private:
+	enum class State { Read, Seek, Drained, Failed };
 	cv::VideoCapture mVidCap;
+	q1::VideoTimeline mTimeline;
+	long mResume = -1;
 	long mFrames = 0;
 	long mNext = 0;
-	bool mSeekEnd = false;
+	State mState = State::Read;
+	bool mFromStart = true;
 	int mSrcW, mSrcH, mDstW, mDstH;
 };

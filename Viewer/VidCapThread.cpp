@@ -21,6 +21,7 @@ VidCapThread::~VidCapThread(void)
 bool VidCapThread::setupDetail(CViewerDoc *pDoc)
 {
 	mFrames = pDoc->mFrames;
+	mDrained = false;
 
 	return true;
 }
@@ -34,14 +35,22 @@ void VidCapThread::sendQuitMsg(long frameID)
 	mBufferQueue->push(bi);
 }
 
-bool VidCapThread::loadOrigBuf(long frameID, BYTE *buf)
+bool VidCapThread::readFrame(cv::Mat& frame)
 {
-	if (frameID >= mFrames)
+	// Publish the reason before the queue's quit marker. A conversion
+	// failure after a successful grab must not truncate the video.
+	if (!mVidCap.grab()) {
+		mDrained = true;
 		return false;
+	}
+	return mVidCap.retrieve(frame) && !frame.empty() && frame.cols == mW &&
+		frame.rows == mH && frame.type() == CV_8UC3;
+}
+
+bool VidCapThread::loadOrigBuf(long, BYTE *buf)
+{
 	cv::Mat matTemp(mH, mW, CV_8UC3, buf, mW * QIMG_DST_RGB_BYTES);
-	bool ok = mVidCap.read(matTemp);
-	if (!ok || matTemp.empty() || matTemp.cols != mW || matTemp.rows != mH ||
-		matTemp.type() != CV_8UC3)
+	if (!readFrame(matTemp))
 		return false;
 	const size_t stride = size_t(mW) * QIMG_DST_RGB_BYTES;
 	if (matTemp.data != buf || matTemp.step != stride) {
@@ -58,19 +67,14 @@ bool VidCapThread::loadOrigBuf(long frameID, BYTE *buf)
 	return true;
 }
 
-bool VidCapThread::loadRgbBuf(long frameID, BYTE *buf)
+bool VidCapThread::loadRgbBuf(long, BYTE *buf)
 {
-	if (frameID >= mFrames)
-		return false;
-
 	const bool fuseRotation = mToneMapHlg && mRot != QROT_000;
 	BYTE* decoded = fuseRotation ? mOrigBuf : buf;
 	const int decodedStridePixels = fuseRotation ? mW : ROUNDUP_DWORD(mW);
 	const size_t decodedStride = size_t(decodedStridePixels) * QIMG_DST_RGB_BYTES;
 	cv::Mat matTemp(mH, mW, CV_8UC3, decoded, decodedStride);
-	bool ok = mVidCap.read(matTemp);
-	if (!ok || matTemp.empty() || matTemp.cols != mW || matTemp.rows != mH ||
-		matTemp.type() != CV_8UC3) {
+	if (!readFrame(matTemp)) {
 		return false;
 	}
 
