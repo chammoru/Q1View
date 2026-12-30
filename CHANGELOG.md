@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+---
+
+## [2.8.8] — 2026-12-30
+
 ### Fixed
 
 - Windows Viewer and Comparator: preserve the frame count and duration after seeking in variable-frame-rate videos so playback reaches the last frame and replay from Home includes the entire video.
@@ -601,7 +605,8 @@ Native display checks passed at 100–175%; 200% layout/font calculations passed
 
 ---
 
-[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.7...HEAD
+[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.8...HEAD
+[2.8.8]: https://github.com/chammoru/Q1View/compare/v2.8.7...v2.8.8
 [2.8.7]: https://github.com/chammoru/Q1View/compare/v2.8.6...v2.8.7
 [2.8.6]: https://github.com/chammoru/Q1View/compare/v2.8.5...v2.8.6
 [2.8.5]: https://github.com/chammoru/Q1View/compare/v2.8.4...v2.8.5
