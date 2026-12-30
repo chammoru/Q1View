@@ -44,6 +44,13 @@ struct GalleryUiaEvents : Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeCl
 };
 
 struct GalleryIntegrationTests {
+    // Separate CI processes share the same test profile.
+    struct ScopedAutoplay {
+        const bool previous = theApp.IsVideoAutoplayEnabled();
+        explicit ScopedAutoplay(bool enabled) { theApp.SetVideoAutoplayEnabled(enabled); }
+        ~ScopedAutoplay() { theApp.SetVideoAutoplayEnabled(previous); }
+    };
+
     FILE* report = nullptr;
     std::function<void()> afterMessage;
     static void PrepareInteractiveReview() {
@@ -2013,10 +2020,12 @@ struct GalleryIntegrationTests {
                 CGdiObject::DeleteTempMap();
             }
         }
-        theApp.SetVideoAutoplayEnabled(false);
-        Require(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-single-gop.mp4") != nullptr,
-            "open video before close");
-        Pump(.1);
+        {
+            ScopedAutoplay autoplay(false);
+            Require(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-single-gop.mp4") != nullptr,
+                "open video before close");
+            Pump(.1);
+        }
         Require(view->RequestScene(1218, true) == 1218 && view->PendingVideoFrame() == 1218,
             "seek pending at close");
         if (!wcscmp(mode, L"WM_CLOSE")) ::SendMessage(window, WM_CLOSE, 0, 0);
@@ -2566,6 +2575,7 @@ struct GalleryIntegrationTests {
             fprintf(report,"Using synthetic 640x360 MJPEG video; this does not replace 4K long-GOP validation.\n");
         }
         {
+            ScopedAutoplay autoplay(true);
             Require(AfxGetApp()->OpenDocumentFile(video) != nullptr, "representative video opened");
             view = static_cast<CViewerView*>(frame->GetActiveView());
             doc = static_cast<CViewerDoc*>(frame->GetActiveDocument());
