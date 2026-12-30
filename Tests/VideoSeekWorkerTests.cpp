@@ -384,6 +384,11 @@ void lastFrame()
 	Rig r;
 	check(r.go(r.cap.count - 1, -1, false) == r.cap.count - 1, "last frame without an index");
 	check(r.go(0, -1, false) == 0, "first frame");
+	r.cap.testOwns = false;
+	check(r.worker.request(r.cap, r.timeline, 1099, 1100, -1, false, r.notes.fn()),
+		"request estimated end beyond actual EOF");
+	r.notes.waitFor(3);
+	check(r.take() == r.cap.count - 1, "overestimated frame count still delivers actual last frame");
 }
 
 // Enter the shutdown call on a separate thread. The exact number of
@@ -406,6 +411,22 @@ void joinBlocked(FakeCapture& cap, Shutdown shutdown)
 
 void stopping()
 {
+	{
+		FakeCapture next;
+		q1::VideoTimeline timeline;
+		Rig r;
+		r.reqReady(90, -1, false);
+		r.worker.stop();
+		r.cap.testOwns = true;
+		r.cap.release();
+		cv::Mat stale;
+		check(!r.worker.take(stale), "close discards an unpresented frame");
+		next.testOwns = false;
+		check(r.worker.request(next, timeline, 0, next.count, 0, true, r.notes.fn()), "open replacement capture");
+		r.notes.waitFor(2);
+		check(r.take() == 0 && next.grabs == 1 && !r.cap.strayCalls, "new source starts on its own first frame");
+		next.testOwns = true;
+	}
 	{
 		Rig r;
 		r.worker.stop(); // never started
@@ -568,6 +589,43 @@ uint64_t hashOf(const cv::Mat& m)
 	return h;
 }
 
+void cancelCfrWalk(const std::wstring& path, const q1::VideoTimeline& timeline,
+	const std::vector<uint64_t>& ref)
+{
+	struct GatedCapture : CountingCapture {
+		std::promise<void> entered, resume;
+		bool grab() override
+		{
+			if (grabs == 4) {
+				entered.set_value();
+				resume.get_future().wait();
+			}
+			return CountingCapture::grab();
+		}
+	} cap;
+	if (!q1::openVideoCaptureW(cap, path)) { check(false, "open CFR cancellation fixture"); return; }
+	Notes notes;
+	q1::VideoSeekWorker worker;
+	const long count = long(ref.size());
+	auto entered = cap.entered.get_future();
+	check(worker.request(cap, timeline, 119, count, -1, false, notes.fn()), "start deep CFR seek");
+	const auto deadline = Clock::now() + kHang;
+	while (!worker.complete() && entered.wait_for(1ms) != std::future_status::ready)
+		if (Clock::now() > deadline) hang("waiting for fifth CFR grab");
+	const bool interrupted = !worker.complete();
+	check(interrupted, "CFR seek can be interrupted before reaching frame 119");
+	if (!interrupted) return;
+	check(worker.request(cap, timeline, 3, count, -1, false, notes.fn()), "replace CFR seek");
+	cap.resume.set_value();
+	notes.waitFor(1);
+	cv::Mat frame;
+	check(worker.pending() == 3 && worker.take(frame) && !frame.empty() && hashOf(frame) == ref[3],
+		"only the replacement CFR frame is delivered");
+	worker.stop();
+	// Five grabs including the interrupted one, then frames 0..3.
+	check(notes.count() == 1 && cap.grabs == 9 && cap.sets == 2, "no stale CFR walk or notification", cap.grabs, cap.sets);
+}
+
 void realFile(const std::wstring& path, long expected)
 {
 	const std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
@@ -586,6 +644,7 @@ void realFile(const std::wstring& path, long expected)
 	q1::VideoTimeline timeline;
 	timeline.open(path, n);
 	check(timeline.indexed(), "fixture timeline indexed");
+	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
 	Notes notes;
 	long wrong = 0, wrongNext = 0, stepSeeks = 0, steps = 0, seeks = 0, empty = 0;
 	const auto start = Clock::now();

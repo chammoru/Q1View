@@ -133,7 +133,8 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	constantRate = true;
 	for (long i = 2; constantRate && i < count; ++i)
 		constantRate = pts[i] - pts[i-1] == pts[1] - pts[0];
-	if (constantRate) return;
+	// Keep CFR sync points too: a direct set(index) can decode a whole
+	// GOP inside OpenCV without checking the worker's cancellation flag.
 	size_t k = 0;
 	for (long i = 0; i < count && k < sync.size(); ++i) {
 		if (pts[i] == sync[k]) {
@@ -178,7 +179,11 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 		// Aim just past the sync timestamp so rounding won't select the prior GOP.
 		constexpr int seekPreroll = 16;
 		const long distance = index - *key;
-		const double candidate = std::ceil(milliseconds[*key] * fps / 1000) + seekPreroll + 1;
+		// At exactly +16, a direct CFR seek lands on this sync sample
+		// after preroll. Skipping it would walk the entire previous GOP.
+		if (constantRate && *key && distance == seekPreroll) break;
+		const double keyFrame = constantRate ? double(*key) : std::ceil(milliseconds[*key] * fps / 1000);
+		const double candidate = keyFrame + seekPreroll + 1;
 		// set() has already consumed the first 17 samples at this anchor.
 		if (*key && (distance <= seekPreroll || candidate > last)) continue;
 		const long anchor = *key ? static_cast<long>(candidate) : 0;

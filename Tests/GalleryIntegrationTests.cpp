@@ -1698,8 +1698,12 @@ struct GalleryIntegrationTests {
                 cv::norm(expected, actual, cv::NORM_INF) == 0, slow ?
                 "slow GOP seek completes after 500 ms" : "one seek reaches requested pixels with expected hint");
         };
-        for (int i : {60, 61, 76, 77, 149})
-            verifyHint(L"Tests\\fixtures\\cfr-gop.mp4", 150, i, i);
+        const wchar_t* cfr = L"Tests\\fixtures\\cfr-gop.mp4";
+        for (int i : {59, 60, 61, 75}) verifyHint(cfr, 150, i, 0);
+        verifyHint(cfr, 150, 76, 76);
+        for (int i : {77, 119, 120, 135}) verifyHint(cfr, 150, i, 77);
+        verifyHint(cfr, 150, 136, 136);
+        verifyHint(cfr, 150, 149, 137);
         verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0);
         verifyHint(L"Tests\\fixtures\\vfr-single-gop.mp4", 1220, 1218, 0, true);
         verifyHint(L"Tests\\fixtures\\vfr-lt.mp4", 390, 291, -1);
