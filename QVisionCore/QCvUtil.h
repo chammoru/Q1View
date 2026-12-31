@@ -26,8 +26,9 @@ public:
 	bool indexed() const { return !milliseconds.empty(); }
 	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {}) const;
 	// Sync frame that read(index) starts decoding from, -1 if unknown.
-	long seekStart(long index) const;
+	long seekStart(const cv::VideoCapture& capture, long index) const;
 private:
+	long nextAnchor(long& sync, long index, double fps) const;
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;
 	std::vector<long> syncLeads; // leading frames of each syncOrdinals entry

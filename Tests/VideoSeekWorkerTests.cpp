@@ -51,7 +51,7 @@ long idOf(const cv::Mat& m)
 // A capture that never touches a codec: frame i is a 2x2 image whose pixel encodes i.
 struct FakeCapture : cv::VideoCapture {
 	long count = 1000;
-	long pos = 0, grabbed = -1, hint = -1;
+	long pos = 0, grabbed = -1;
 	double frameMs = 0; // VideoTimeline::read() checks the timestamp of every frame it grabs
 	std::atomic<long> sets{0}, grabs{0}, retrieves{0};
 	std::atomic<int> inside{0};
@@ -94,7 +94,7 @@ struct FakeCapture : cv::VideoCapture {
 		++sets;
 		maybeGate(Set);
 		if (value < 0 || value >= count) return false;
-		pos = hint = long(value);
+		pos = long(value);
 		grabbed = -1;
 		return true;
 	}
@@ -699,33 +699,18 @@ void absoluteDuringBacklog()
 		"a finished walk hands back the frame after its target", r.cap.sets - sets, r.cap.grabs - grabs);
 }
 
-// The rule above trusts seekStart() to describe what read() does. Compare them for every frame of a constant-rate file.
-void seekStartMatchesRead(const std::wstring& path, long frames)
-{
-	Rig r;
-	r.index(path, frames);
-	r.cap.testOwns = false; // read() is called right here, not by the worker
-	long wrong = 0, first = -1;
-	for (long i = 0; i < frames; ++i) {
-		const long start = r.timeline.seekStart(i), sets = r.cap.sets;
-		cv::Mat m;
-		const bool read = r.timeline.read(r.cap, m, i) && idOf(m) == i && r.cap.sets == sets + 1;
-		if (read && r.cap.hint == (start == 0 ? 0 : i - start > 16 ? start + 17 : i)) continue;
-		if (!wrong++) first = i;
-	}
-	r.cap.testOwns = true;
-	check(wrong == 0, "seekStart() names the sync frame that read() seeks to", wrong, first);
-}
-
 void seekStarts()
 {
-	check(q1::VideoTimeline().seekStart(100) == -1, "no index, no known start");
-	seekStartMatchesRead(kGop60, 150);
-	seekStartMatchesRead(L"Tests/fixtures/cfr-open-gop48.mp4", 144); // two leading frames per sync frame
+	const FakeCapture cap; // reports 30 fps
+	q1::VideoTimeline timeline;
+	check(timeline.seekStart(cap, 100) == -1, "no index, no known start");
 	// A variable-rate seek is not aimed at a sync frame less than 17 frames before the target.
-	q1::VideoTimeline vfr;
-	vfr.open(L"Tests/fixtures/vfr-gte.mp4", 390); // sync frame every 60 frames
-	check(vfr.seekStart(76) == 0 && vfr.seekStart(77) == 60, "variable-rate seek start", vfr.seekStart(76), vfr.seekStart(77));
+	timeline.open(L"Tests/fixtures/vfr-gte.mp4", 390); // sync frame every 60 frames
+	check(timeline.seekStart(cap, 76) == 0 && timeline.seekStart(cap, 77) == 60, "variable-rate seek start", timeline.seekStart(cap, 76), timeline.seekStart(cap, 77));
+	check(timeline.seekStart(cap, -1) == -1 && timeline.seekStart(cap, 390) == -1, "no such frame, no known start");
+	// Nor at one whose seek would need a frame number past the last: at 30 fps that rules out all sync frames after 20.
+	timeline.open(L"Tests/fixtures/seek-vfr-reverse.mp4", 90); // sync frame every 10 frames
+	check(timeline.seekStart(cap, 89) == 20, "variable-rate seek start near the end of the file", timeline.seekStart(cap, 89));
 }
 
 // ---- real files -----------------------------------------------------------
@@ -985,6 +970,8 @@ long indexPlan(const IndexSpec& spec, long index, double rate = 1, q1::VideoTime
 	cap.fps = double(spec.scale) / spec.step * rate;
 	cv::Mat frame;
 	if (!timeline.indexed() || !timeline.read(cap, frame, index) || idOf(frame) != index || cap.sets != 1) return -1;
+	const long start = timeline.seekStart(cap, index);
+	check(cap.hint == (start == 0 ? 0 : index - start > 16 ? start + 17 : index), "index-only file: seekStart() names the sync frame of the seek", index, start);
 	return long(cap.hint);
 }
 
@@ -1079,16 +1066,43 @@ void indexPlans()
 		"index-only file: a negative start without an edit list gives up the range", indexPlan(ahead, 110), indexPlan(ahead, 112));
 }
 
+// The worker trusts seekStart() to describe what read() does. Compare it, for every frame of a file, with the first frame
+// number that read() seeks to: 0, the target itself, or 17 past the sync frame (in OpenCV's numbering, which goes by time).
+void seekStartMatchesRead(const q1::VideoTimeline& timeline, const std::vector<double>& times, double fps)
+{
+	struct PlanCapture : cv::VideoCapture { // refuses every seek, so read() only shows what it would try
+		double fps = 0, first = -1;
+		bool set(int, double value) override { if (first < 0) first = value; return false; }
+		double get(int property) const override { return property == cv::CAP_PROP_FPS ? fps : 0.0; }
+	} cap;
+	cap.fps = fps;
+	long wrong = 0, where = -1;
+	for (long i = 0; i < long(times.size()); ++i) {
+		cv::Mat m;
+		cap.first = -1;
+		timeline.read(cap, m, i);
+		const long start = timeline.seekStart(cap, i);
+		if (start == 0 ? cap.first == 0 : start > 0 && (i - start <= 16 ? cap.first == i :
+			std::abs(cap.first - 17 - times[start] * fps / 1000) <= 1)) continue;
+		if (!wrong++) where = i;
+	}
+	check(wrong == 0, "real file: seekStart() names the sync frame that read() seeks to first", wrong, where);
+}
+
 void realFile(const std::wstring& path, long expected)
 {
 	const std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
 	printf("Testing %ls\n", name.c_str());
 	std::vector<uint64_t> ref;
+	std::vector<double> times;
 	{
 		cv::VideoCapture seq;
 		if (!q1::openVideoCaptureW(seq, path)) { check(false, "open video"); return; }
 		cv::Mat f;
-		while (seq.read(f) && !f.empty()) ref.push_back(hashOf(f));
+		while (seq.read(f) && !f.empty()) {
+			ref.push_back(hashOf(f));
+			times.push_back(seq.get(cv::CAP_PROP_POS_MSEC));
+		}
 	}
 	const long n = long(ref.size());
 	CountingCapture cap;
@@ -1097,6 +1111,7 @@ void realFile(const std::wstring& path, long expected)
 	q1::VideoTimeline timeline;
 	timeline.open(path, n);
 	check(timeline.indexed(), "fixture timeline indexed");
+	seekStartMatchesRead(timeline, times, cap.get(cv::CAP_PROP_FPS));
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
 	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
 	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
@@ -1133,7 +1148,7 @@ void realFile(const std::wstring& path, long expected)
 		}
 		// A backlog of steps: the frame it ends on and the one after it, whether the worker walks or seeks.
 		for (const long distance : {64L, 90L, 200L}) for (long next = 1; next + distance + 1 < n; next += n / 4 + 7) {
-			const long index = next + distance, seekStart = timeline.seekStart(index);
+			const long index = next + distance, seekStart = timeline.seekStart(cap, index);
 			cv::Mat before, last, following;
 			if (!run(next - 1, -1, false, before)) { ++empty; continue; }
 			const long sets = cap.sets;

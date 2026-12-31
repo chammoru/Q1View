@@ -186,6 +186,38 @@ void VideoTimeline::open(const std::wstring& path, long count)
 		if (syncOrdinals[n + 1] - syncOrdinals[n] < syncLeads[n + 1] + delay) syncLeads[n] = 0;
 }
 
+// The one rule for where a seek to index starts decoding: read() follows it and
+// seekStart() reports it. Moves sync, a position in syncOrdinals, back to the next
+// sync frame that can serve, or to -1 if none is left. Returns the frame number that
+// makes OpenCV start there, or -1 to seek to index itself (directly, or for lack of one).
+long VideoTimeline::nextAnchor(long& sync, long index, double fps) const
+{
+	const double last = double(milliseconds.size() - 1);
+	// OpenCV turns a frame number into a seek time with its own frame rate, which also
+	// counts the last sample's duration, and rounds that time to a tick. Only an exact
+	// time can be aimed at the first frame that selects a sync sample.
+	const bool exactRate = std::abs(milliseconds[index] * fps / 1000 - index) * frameTicks < 0.25;
+	while (--sync >= 0) {
+		const long key = syncOrdinals[sync];
+		// Aim just past the sync timestamp so rounding won't select the prior GOP.
+		const long distance = index - key;
+		// At exactly +16, a direct CFR seek lands on this sync sample
+		// after preroll. Skipping it would walk the entire previous GOP.
+		// The sample is found by decode time, so one with N leading frames
+		// (open GOP) is selected at least N frames earlier. The seek must
+		// still start before the target: OpenCV seeks again from further
+		// back when the first frame it decodes is already the target.
+		const long lead = exactRate ? syncLeads[sync] : 0;
+		if (constantRate && key && distance > 0 && distance <= seekPreroll && distance >= seekPreroll - lead) return -1;
+		const double keyFrame = constantRate ? double(key) : std::ceil(milliseconds[key] * fps / 1000);
+		const double candidate = keyFrame + seekPreroll + 1;
+		// set() has already consumed the first 17 samples at this anchor.
+		if (key && (distance <= seekPreroll || candidate > last)) continue;
+		return key ? static_cast<long>(candidate) : 0;
+	}
+	return -1;
+}
+
 bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, const SeekCancelled& cancelled) const
 {
 	if (!indexed()) return readVideoFrameAt(cap, frame, index, cancelled);
@@ -213,34 +245,16 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 		return false;
 	};
 	const double last = double(milliseconds.size() - 1);
-	// OpenCV turns a frame number into a seek time with its own frame rate, which also
-	// counts the last sample's duration, and rounds that time to a tick. Only an exact
-	// time can be aimed at the first frame that selects a sync sample.
-	const bool exactRate = std::abs(target * fps / 1000 - index) * frameTicks < 0.25;
-	auto key = std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index);
+	long sync = long(std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index) - syncOrdinals.begin());
 	long previous = -1;
-	for (int attempt = 0; attempt < 2 && key != syncOrdinals.begin();) {
-		--key;
-		// Aim just past the sync timestamp so rounding won't select the prior GOP.
-		const long distance = index - *key;
-		// At exactly +16, a direct CFR seek lands on this sync sample
-		// after preroll. Skipping it would walk the entire previous GOP.
-		// The sample is found by decode time, so one with N leading frames
-		// (open GOP) is selected at least N frames earlier. The seek must
-		// still start before the target: OpenCV seeks again from further
-		// back when the first frame it decodes is already the target.
-		const long lead = exactRate ? syncLeads[key - syncOrdinals.begin()] : 0;
-		if (constantRate && *key && distance > 0 && distance <= seekPreroll && distance >= seekPreroll - lead) break;
-		const double keyFrame = constantRate ? double(*key) : std::ceil(milliseconds[*key] * fps / 1000);
-		const double candidate = keyFrame + seekPreroll + 1;
-		// set() has already consumed the first 17 samples at this anchor.
-		if (*key && (distance <= seekPreroll || candidate > last)) continue;
-		const long anchor = *key ? static_cast<long>(candidate) : 0;
+	for (int attempt = 0; attempt < 2;) {
+		const long anchor = nextAnchor(sync, index, fps);
+		if (anchor < 0) break;
 		if (anchor == previous) continue;
 		++attempt;
 		// B-frame reordering can land us before the selected sync sample.
 		// Limit retries after a slow failure, never an advancing decode.
-		const long limit = (std::max)(1024L, distance + 2);
+		const long limit = (std::max)(1024L, index - syncOrdinals[sync] + 2);
 		if (tryHint(anchor, limit)) return true;
 		if (limit > 1024 && Clock::now() >= deadline) return false;
 		previous = anchor;
@@ -253,17 +267,15 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 	}
 }
 
-// Mirrors the first anchor that read() tries. If it misses, read() starts even
+// The sync frame of the first seek that read() tries. If it misses, read() starts even
 // earlier: index - seekStart(index) is the least a seek decodes before index.
-long VideoTimeline::seekStart(long index) const
+long VideoTimeline::seekStart(const cv::VideoCapture& cap, long index) const
 {
-	auto key = std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index);
-	while (key != syncOrdinals.begin()) {
-		--key;
-		const long distance = index - *key;
-		const long lead = syncLeads[key - syncOrdinals.begin()];
-		if (!*key || distance > seekPreroll || (constantRate && distance >= seekPreroll - lead)) return *key;
-	}
-	return -1;
+	if (index < 0 || size_t(index) >= milliseconds.size()) return -1;
+	const double fps = cap.get(cv::CAP_PROP_FPS);
+	if (!std::isfinite(fps) || fps <= 0) return -1;
+	long sync = long(std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index) - syncOrdinals.begin());
+	nextAnchor(sync, index, fps);
+	return sync < 0 ? -1 : syncOrdinals[sync];
 }
 }

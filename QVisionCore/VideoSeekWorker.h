@@ -87,15 +87,10 @@ private:
 			const long index = target;
 			long count = frames;
 			const auto next = position;
+			const bool steps = stepping;
 			// Cover a burst of queued arrow repeats without turning an
 			// arbitrary long jump into an unbounded sequential decode.
-			const long walkLimit = stepping ? 64 : 16;
-			// A longer backlog of steps still walks if a seek would start at or
-			// before the capture's position: it would decode the same frames,
-			// the first ones inside an uninterruptible set().
-			const long seekStart = stepping ? timeline.seekStart(index) : -1;
-			const bool walk = next >= 0 && index >= next &&
-				(index - next < walkLimit || (seekStart >= 0 && seekStart <= next));
+			const long walkLimit = steps ? 64 : 16;
 			position = -1;
 			queued = false;
 			lock.unlock();
@@ -104,6 +99,12 @@ private:
 			long advanced = -1;
 			try {
 				const SeekCancelled cancelled = [this, id] { return generation != id; };
+				// A longer backlog of steps still walks if a seek would start at or
+				// before the capture's position: it would decode the same frames,
+				// the first ones inside an uninterruptible set().
+				const long seekStart = steps ? timeline.seekStart(cap, index) : -1;
+				const bool walk = next >= 0 && index >= next &&
+					(index - next < walkLimit || (seekStart >= 0 && seekStart <= next));
 				if (index > 0 && index == count - 1 && !timeline.indexed()) {
 					ok = readLastVideoFrame(cap, frame, count, cancelled);
 				} else if (walk) {
