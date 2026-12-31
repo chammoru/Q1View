@@ -79,6 +79,22 @@ std::vector<std::pair<int64_t, long>> syncTimes(FileReader& file, Box table, con
 	std::sort(times.begin(), times.end());
 	return times;
 }
+
+// FFmpeg refuses to land on an HEVC sync sample that a 'sync' sample group marks as an
+// open-GOP key sample (Apple writes these) while the request is earlier than that sample.
+// A table that cannot be walked to its end counts as marked.
+bool hasSyncGroup(FileReader& file, Box table)
+{
+	for (auto p = table.payload; p < table.End();) {
+		Box child;
+		unsigned char header[8];
+		if (!ReadBox(file, p, table.End(), child)) return true;
+		if (child.type == FourCC('s','g','p','d') && payload(file, child, header, 8) &&
+			ReadBe32(header + 4) == FourCC('s','y','n','c')) return true;
+		p = child.End();
+	}
+	return false;
+}
 }
 
 void VideoTimeline::open(const std::wstring& path, long count)
@@ -86,6 +102,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	milliseconds.clear();
 	syncOrdinals.clear();
 	syncLeads.clear();
+	frameTicks = 0;
 	constantRate = false;
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
@@ -120,6 +137,11 @@ void VideoTimeline::open(const std::wstring& path, long count)
 		!findBox(file, table, "stts", timing)) return;
 	std::vector<int64_t> pts(count);
 	if (!expand(file, timing, pts, false)) return;
+	// Leading frames are counted in samples, which only equals decode time at an even decode rate.
+	const int64_t decodeStep = pts[1] - pts[0];
+	bool evenDecode = true;
+	for (long i = 2; evenDecode && i < count; ++i)
+		evenDecode = pts[i] - pts[i-1] == decodeStep;
 	if (findBox(file, table, "ctts", edit) && !expand(file, edit, pts, true)) return;
 	const auto sync = syncTimes(file, table, pts);
 	if (!std::is_sorted(pts.begin(), pts.end())) std::sort(pts.begin(), pts.end());
@@ -136,14 +158,17 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	constantRate = true;
 	for (long i = 2; constantRate && i < count; ++i)
 		constantRate = pts[i] - pts[i-1] == pts[1] - pts[0];
+	frameTicks = double(pts[1] - pts[0]);
 	// Keep CFR sync points too: a direct set(index) can decode a whole
 	// GOP inside OpenCV without checking the worker's cancellation flag.
+	// Leading frames only widen the direct seek where it is known to follow them.
+	const bool leads = constantRate && evenDecode && decodeStep == pts[1] - pts[0] && !hasSyncGroup(file, table);
 	size_t k = 0;
 	for (long i = 0; i < count && k < sync.size(); ++i) {
 		if (pts[i] == sync[k].first) {
 			syncOrdinals.push_back(i);
 			// Open GOP: frames shown before this sync frame but decoded after it.
-			syncLeads.push_back((std::max)(0L, i - sync[k].second));
+			syncLeads.push_back(leads ? (std::max)(0L, i - sync[k].second) : 0);
 			++k;
 		}
 	}
@@ -176,6 +201,10 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 		return false;
 	};
 	const double last = double(milliseconds.size() - 1);
+	// OpenCV turns a frame number into a seek time with its own frame rate, which also
+	// counts the last sample's duration, and rounds that time to a tick. Only an exact
+	// time can be aimed at the first frame that selects a sync sample.
+	const bool exactRate = std::abs(target * fps / 1000 - index) * frameTicks < 0.25;
 	auto key = std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index);
 	long previous = -1;
 	for (int attempt = 0; attempt < 2 && key != syncOrdinals.begin();) {
@@ -186,10 +215,12 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 		const long distance = index - *key;
 		// At exactly +16, a direct CFR seek lands on this sync sample
 		// after preroll. Skipping it would walk the entire previous GOP.
-		// The sample is found by decode position, so one with N leading
-		// frames (open GOP) is already selected N frames earlier.
-		const long lead = syncLeads[key - syncOrdinals.begin()];
-		if (constantRate && *key && distance <= seekPreroll && distance >= seekPreroll - lead) break;
+		// The sample is found by decode time, so one with N leading frames
+		// (open GOP) is selected at least N frames earlier. The seek must
+		// still start before the target: OpenCV seeks again from further
+		// back when the first frame it decodes is already the target.
+		const long lead = exactRate ? syncLeads[key - syncOrdinals.begin()] : 0;
+		if (constantRate && *key && distance > 0 && distance <= seekPreroll && distance >= seekPreroll - lead) break;
 		const double keyFrame = constantRate ? double(*key) : std::ceil(milliseconds[*key] * fps / 1000);
 		const double candidate = keyFrame + seekPreroll + 1;
 		// set() has already consumed the first 17 samples at this anchor.

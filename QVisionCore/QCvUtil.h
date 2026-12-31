@@ -29,6 +29,7 @@ private:
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;
 	std::vector<long> syncLeads;
+	double frameTicks = 0;
 	bool constantRate = false;
 };
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count, const SeekCancelled& cancelled = {});

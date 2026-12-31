@@ -8,10 +8,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <process.h>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -674,13 +677,18 @@ void cancelCfrWalk(const std::wstring& path, const q1::VideoTimeline& timeline,
 	check(notes.count() == 1 && cap.grabs == 9 && cap.sets == 2, "no stale CFR walk or notification", cap.grabs, cap.sets);
 }
 
-// Records the frame number of the last direct seek.
+// Records the frame number of the last direct seek. `rate` scales the frame rate it reports.
 struct HintCapture : CountingCapture {
-	double hint = -1;
+	double hint = -1, rate = 1;
 	bool set(int property, double value) override
 	{
 		if (property == cv::CAP_PROP_POS_FRAMES) hint = value;
 		return CountingCapture::set(property, value);
+	}
+	double get(int property) const override
+	{
+		const double value = CountingCapture::get(property);
+		return property == cv::CAP_PROP_FPS ? value * rate : value;
 	}
 };
 
@@ -701,8 +709,8 @@ void cfrHintRounding(const std::wstring& path, const q1::VideoTimeline& timeline
 }
 
 // Open GOP: sync frames 48 and 96 each have two leading B-frames, shown before the sync frame but decoded
-// after it. A direct seek finds the sync sample by decode position, so it already lands on frame 96 when
-// asked for 110 (96 + 16 - 2), not only at 112. One frame earlier it would land on frame 48 and decode the
+// after it. A direct seek finds the sync sample by decode time, so it already lands on frame 96 when asked
+// for 110 (96 + 16 - 2), not only at 112. One frame earlier the seek would select frame 48 and decode that
 // whole GOP inside OpenCV, so that request must still take the cancellable walk from the previous sync sample.
 void openGopLead(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref)
 {
@@ -720,6 +728,165 @@ void openGopLead(const std::wstring& path, const q1::VideoTimeline& timeline, co
 			check(cap.sets == 1 && cap.grabs == 1 && cap.hint == index,
 				"a sync sample with leading frames is reached by one direct seek", index, long(cap.hint));
 	}
+	// OpenCV derives the seek time from the frame rate it reports and rounds it to a tick (512 per frame
+	// here). Were that rate off by a quarter tick or more at the target, the seek could fall just before
+	// the sync sample, so the range is given up. Only the reported rate changes: the seeks still land.
+	for (double driftTicks : {0.1, 5.0, -5.0}) {
+		for (long index : {key + 14, key + 15, key + 16}) {
+			HintCapture cap;
+			if (!q1::openVideoCaptureW(cap, path)) { check(false, "open the open-GOP fixture"); return; }
+			cap.rate = 1 + driftTicks / 512 / index;
+			cv::Mat frame;
+			check(timeline.read(cap, frame, index) && !frame.empty() && hashOf(frame) == ref[index],
+				"open-GOP read at a drifting frame rate shows the exact frame", index);
+			const bool direct = std::abs(driftTicks) < 0.25 || index == key + 16;
+			check(cap.sets == 1 && cap.hint == (direct ? index : previousKey + 17),
+				direct ? "a drift well below a tick, and the +16 seek at any rate, stay direct"
+					: "an inexact frame rate gives up the leading-frame range", index, long(cap.hint));
+		}
+	}
+}
+
+// ---- index-only files -----------------------------------------------------
+
+// Just enough of an MP4 for VideoTimeline::open: one constant-rate video track whose later sync frames
+// each have `lead` leading frames, shown before the sync frame but decoded after it.
+struct IndexSpec {
+	long frames = 144, gop = 48, lead = 2;
+	uint32_t scale = 15360, step = 512; // ticks per second and per frame
+	uint32_t firstStep = 0;             // decode duration of the first sample, when it is not `step`
+	bool syncGroup = false;             // a 'sync' sample group description, after one of another type
+};
+
+std::filesystem::path writeIndex(const IndexSpec& spec)
+{
+	auto be = [](uint32_t v) { return std::string{char(v >> 24), char(v >> 16), char(v >> 8), char(v)}; };
+	auto box = [&](const char* type, const std::string& body) { return be(uint32_t(body.size() + 8)) + type + body; };
+	// Decode order: each sync frame, then its leading frames, then the rest of its GOP.
+	std::vector<long> shown;
+	std::string sync;
+	uint32_t syncCount = 0;
+	for (long key = 0; key < spec.frames; key += spec.gop) {
+		sync += be(uint32_t(shown.size() + 1));
+		++syncCount;
+		shown.push_back(key);
+		for (long i = key ? key - spec.lead : key; i < key; ++i) shown.push_back(i);
+		const long end = key + spec.gop < spec.frames ? key + spec.gop - spec.lead : spec.frames;
+		for (long i = key + 1; i < end; ++i) shown.push_back(i);
+	}
+	const uint32_t count = uint32_t(shown.size()), first = spec.firstStep ? spec.firstStep : spec.step;
+	auto decodeTick = [&](size_t i) { return i ? int64_t(first) + int64_t(i - 1) * spec.step : int64_t(0); };
+	// The delay keeps every composition offset non-negative; the edit list takes it out again.
+	int64_t delay = 0;
+	for (size_t i = 0; i < shown.size(); ++i) delay = (std::max)(delay, decodeTick(i) - int64_t(shown[i]) * spec.step);
+	std::string offsets;
+	for (size_t i = 0; i < shown.size(); ++i)
+		offsets += be(1) + be(uint32_t(int64_t(shown[i]) * spec.step + delay - decodeTick(i)));
+	std::string table = box("stts", be(0) + (first == spec.step ? be(1) + be(count) + be(spec.step)
+		: be(2) + be(1) + be(first) + be(count - 1) + be(spec.step)));
+	table += box("ctts", be(0) + be(count) + offsets) + box("stss", be(0) + be(syncCount) + sync);
+	if (spec.syncGroup)
+		table += box("sgpd", be(1u << 24) + "roll" + be(2) + be(1) + std::string(2, '\0')) +
+			box("sgpd", be(1u << 24) + "sync" + be(1) + be(1) + std::string(1, '\x15'));
+	const uint32_t duration = count * spec.step;
+	const std::string media = box("hdlr", be(0) + be(0) + "vide" + std::string(13, '\0')) +
+		box("mdhd", be(0) + be(0) + be(0) + be(spec.scale) + be(duration) + be(0)) + box("minf", box("stbl", table));
+	const std::string movie = box("moov", box("trak",
+		box("edts", box("elst", be(0) + be(1) + be(duration) + be(uint32_t(delay)) + be(65536))) + box("mdia", media)));
+	const auto path = std::filesystem::temp_directory_path() /
+		(L"q1view-seek-index-" + std::to_wstring(_getpid()) + L".mp4");
+	std::ofstream(path, std::ios::binary).write(movie.data(), std::streamsize(movie.size()));
+	return path;
+}
+
+// A capture without a codec for an index-only file: frame i is shown at i * step ticks, and a seek
+// lands exactly where it is aimed. `fps` is only what the capture reports.
+struct TimedCapture : cv::VideoCapture {
+	double fps = 0, scale = 0;
+	long count = 0, step = 0, pos = 0, grabbed = -1, sets = 0;
+	double hint = -1;
+	bool set(int property, double value) override
+	{
+		if (property != cv::CAP_PROP_POS_FRAMES || value < 0 || value >= count) return false;
+		++sets;
+		hint = value;
+		pos = long(value);
+		grabbed = -1;
+		return true;
+	}
+	bool grab() override
+	{
+		if (pos >= count) return false;
+		grabbed = pos++;
+		return true;
+	}
+	bool retrieve(cv::OutputArray out, int = 0) override
+	{
+		if (grabbed < 0) return false;
+		cv::Mat(2, 2, CV_8UC3, cv::Scalar(grabbed & 255, (grabbed >> 8) & 255, 7)).copyTo(out);
+		return true;
+	}
+	double get(int property) const override
+	{
+		if (property == cv::CAP_PROP_FPS) return fps;
+		return property == cv::CAP_PROP_POS_MSEC ? double(int64_t(grabbed) * step) * 1000.0 / scale : 0.0;
+	}
+	bool isOpened() const override { return true; }
+};
+
+// The frame number of the one seek that reads `index` from a timeline built for `spec`, or -1 if the
+// read fails, delivers another frame or seeks more than once. `rate` scales the reported frame rate.
+long indexPlan(const IndexSpec& spec, long index, double rate = 1)
+{
+	const auto path = writeIndex(spec);
+	q1::VideoTimeline timeline;
+	timeline.open(path.wstring(), spec.frames);
+	std::error_code ignored;
+	std::filesystem::remove(path, ignored);
+	TimedCapture cap;
+	cap.count = spec.frames;
+	cap.step = long(spec.step);
+	cap.scale = spec.scale;
+	cap.fps = double(spec.scale) / spec.step * rate;
+	cv::Mat frame;
+	if (!timeline.indexed() || !timeline.read(cap, frame, index) || idOf(frame) != index || cap.sets != 1) return -1;
+	return long(cap.hint);
+}
+
+// Where the leading-frame range must not be used, the plan is the old one: the walk from the previous
+// sync sample's anchor (48 + 17) up to +15, and the direct seek at +16.
+void indexPlans()
+{
+	const IndexSpec base; // 30 fps, sync frames 0, 48 and 96, two leading frames
+	check(indexPlan(base, 109) == 65 && indexPlan(base, 110) == 110 && indexPlan(base, 112) == 112,
+		"index-only file: the leading-frame range starts at +14", indexPlan(base, 109), indexPlan(base, 110));
+	// The seek time is rounded to a tick, so a drift counts by how many ticks a frame has: 0.00006 frame
+	// at frame 110 is 0.03 tick of 512, but 0.36 tick when a frame is 6000 ticks (15 fps at 90 kHz).
+	IndexSpec coarse = base;
+	coarse.scale = 90000;
+	coarse.step = 6000;
+	const double drift = 1 + 6e-5 / 110;
+	check(indexPlan(base, 110, drift) == 110, "index-only file: a drift far below a tick keeps the range", indexPlan(base, 110, drift));
+	check(indexPlan(coarse, 110) == 110 && indexPlan(coarse, 110, drift) == 65 && indexPlan(coarse, 112, drift) == 112,
+		"index-only file: rate drift is judged in ticks, not in frames", indexPlan(coarse, 110), indexPlan(coarse, 110, drift));
+	check(indexPlan(base, 110, 1 + 1e-4) == 65 && indexPlan(base, 110, 1 - 1e-4) == 65 && indexPlan(base, 112, 1 + 1e-4) == 112,
+		"index-only file: a rate that is off either way gives up the range", indexPlan(base, 110, 1 + 1e-4), indexPlan(base, 110, 1 - 1e-4));
+	// With 16 leading frames the range would reach the sync frame itself, but OpenCV seeks again from
+	// further back when the first frame it decodes is already the target.
+	IndexSpec deep = base;
+	deep.lead = 16;
+	check(indexPlan(deep, 96) == 65 && indexPlan(deep, 97) == 97,
+		"index-only file: a sync frame is never its own direct-seek target", indexPlan(deep, 96), indexPlan(deep, 97));
+	// FFmpeg will not land on a sync sample marked as an open-GOP key sample from before its own time.
+	IndexSpec marked = base;
+	marked.syncGroup = true;
+	check(indexPlan(marked, 110) == 65 && indexPlan(marked, 112) == 112,
+		"index-only file: a 'sync' sample group gives up the range", indexPlan(marked, 110), indexPlan(marked, 112));
+	// Leading frames are counted in samples; with uneven decode steps that is not decode time.
+	IndexSpec uneven = base;
+	uneven.firstStep = 1024;
+	check(indexPlan(uneven, 110) == 65 && indexPlan(uneven, 112) == 112,
+		"index-only file: uneven decode steps give up the range", indexPlan(uneven, 110), indexPlan(uneven, 112));
 }
 
 void realFile(const std::wstring& path, long expected)
@@ -806,6 +973,7 @@ int wmain(int argc, wchar_t** argv)
 	const long long scenarioMs = elapsed();
 	for (unsigned seed = 1; seed <= 200; ++seed) fuzz(seed, 400);
 	printf("scenario checks=%d in %lld ms, schedule explorer 200 seeds x 400 ops in %lld ms\n", scenarioChecks, scenarioMs, elapsed() - scenarioMs);
+	indexPlans();
 	if (argc == 1) {
 		// Run from the repository root. Never silently skip missing fixtures.
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
