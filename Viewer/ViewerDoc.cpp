@@ -51,6 +51,7 @@ CViewerDoc::CViewerDoc()
 , mBufferQueue(new SSafeCQ<BufferInfo>(NUM_BUFFER_QUEUE))
 , mFps(VIEWER_DEF_FPS)
 , mHasTimingFps(false)
+, mTimeline(nullptr)
 , mColorSpace(qcsc_info_table[QIMG_DEF_CS_IDX].cs)
 , mCsc2Rgb888(qcsc_info_table[QIMG_DEF_CS_IDX].csc2rgb888)
 , mCsLoadInfo(qcsc_info_table[QIMG_DEF_CS_IDX].cs_load_info)
@@ -132,6 +133,18 @@ void CViewerDoc::Rotate90()
 	pMainFrm->UpdateResolutionLabel(mW, mH);
 	pMainFrm->CheckResolutionRadio(mW, mH);
 	pMainFrm->DrawMenuBar();
+}
+
+const q1::VideoTimeline *CViewerDoc::GetTimeline() const
+{
+	return mTimeline && mTimeline->indexed() ? mTimeline : nullptr;
+}
+
+double CViewerDoc::GetFrameSeconds(long frameID) const
+{
+	if (const auto *timeline = GetTimeline())
+		return timeline->seconds(frameID);
+	return mHasTimingFps && mFps > 0.0 && std::isfinite(mFps) ? frameID / mFps : -1.0;
 }
 
 bool CViewerDoc::QueueSource2View()
@@ -458,6 +471,7 @@ BOOL CViewerDoc::OpenDocumentImpl(LPCTSTR lpszPathName, bool explicitOpen)
 	mFileChangeNotiThread->fire(pMainFrm, mPathName);
 
 	mOrigW = mOrigH = -1;
+	mTimeline = nullptr;
 	mFrmSrc->ConfigureDoc(this);
 	LoadSourceImage(mLoadLayout);
 	// The actual frame count is known only after loading. Raw byte streams are

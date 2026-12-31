@@ -570,9 +570,10 @@ static CString FormatProgressText(const CViewerDoc* pDoc, int frameID)
 	CString text;
 	text.Format(_T("%d / %d"), frameID, frameMax);
 
-	if (pDoc->mHasTimingFps && pDoc->mFps > 0.0 && std::isfinite(pDoc->mFps)) {
-		CString currentTime = FormatPlaybackTime(double(frameID) / pDoc->mFps);
-		CString duration = FormatPlaybackTime(double(pDoc->mFrames) / pDoc->mFps);
+	const double seconds = pDoc->GetFrameSeconds(frameID);
+	if (seconds >= 0.0) {
+		CString currentTime = FormatPlaybackTime(seconds);
+		CString duration = FormatPlaybackTime(pDoc->GetFrameSeconds(pDoc->mFrames));
 		text.AppendFormat(_T("  %s / %s"),
 			currentTime.GetString(), duration.GetString());
 	}
