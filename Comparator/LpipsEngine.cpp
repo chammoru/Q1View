@@ -266,6 +266,9 @@ double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgb
 	// never refers to a released object or to an unloaded runtime.
 	OrtRunOptions* runOptions = nullptr;
 	OrtStatus* status = cancelToken ? m_ortApi->CreateRunOptions(&runOptions) : nullptr;
+#ifdef Q1VIEW_COMPARER_TESTS
+	if (cancelToken && prepareProbe) prepareProbe(cancelToken);
+#endif
 	if (!status && (!cancelToken || cancelToken->beginRun(m_ortApi, runOptions)))
 	{
 #ifdef Q1VIEW_COMPARER_TESTS

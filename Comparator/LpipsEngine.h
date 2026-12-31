@@ -17,6 +17,10 @@ class LpipsCancelToken
 public:
 	void cancel();
 	bool cancelled() const;
+#if defined(Q1VIEW_COMPARER_TESTS) && defined(_WIN64)
+	// Whether cancel() would reach into the options of a run.
+	bool published() const { std::lock_guard<std::mutex> lock(m_mutex); return m_runOptions != nullptr; }
+#endif
 
 private:
 	friend class LpipsEngine;
@@ -61,8 +65,9 @@ public:
 		LpipsCancelToken* cancelToken = nullptr);
 
 #ifdef Q1VIEW_COMPARER_TESTS
-	// Runs on the calling worker when its inference can be cancelled and is about to start.
-	std::function<void(const LpipsCancelToken*)> runProbe;
+	// Run on the calling worker for every inference that can be cancelled: the first one when the images are ready but
+	// the token does not know the run yet, the second one when it does and the inference is about to start.
+	std::function<void(const LpipsCancelToken*)> prepareProbe, runProbe;
 #endif
 
 private:

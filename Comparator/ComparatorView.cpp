@@ -171,14 +171,16 @@ void CComparatorView::ScaleNearestNeighbor(CComparatorDoc *pDoc, BYTE *src, BYTE
 	if (mYDst > 0 || mXDst > 0 || mXDst + pDoc->mWDst < mWCanvas || mYDst + pDoc->mHDst < mHCanvas)
 		q1view::FillWindowsUiCanvasBgr(dst, size_t(sDst) * mHClient * QIMG_DST_RGB_BYTES);
 
-	// Visible range of the scaled image on the canvas.
+	// Visible range of the scaled image on the canvas. A canvas one pixel larger than the image leaves no margin in
+	// front of it (DeterminDestPos() halves the difference), so the range also has to end with the image: the offset
+	// table does not go any further.
 	if (mYDst > 0) {
 		dst += sDst * mYDst * QIMG_DST_RGB_BYTES;
 		yStart = 0;
 		yEnd = pDoc->mHDst;
 	} else {
 		yStart = -mYDst;
-		yEnd = mHClient - mYDst - mRcControls.bottom;
+		yEnd = QMIN(pDoc->mHDst, mHClient - mYDst - mRcControls.bottom);
 	}
 
 	if (mXDst > 0) {
@@ -187,9 +189,9 @@ void CComparatorView::ScaleNearestNeighbor(CComparatorDoc *pDoc, BYTE *src, BYTE
 		xStart = 0;
 		xEnd = pDoc->mWDst;
 	} else {
-		gap = (sDst - mWClient) * QIMG_DST_RGB_BYTES;
 		xStart = -mXDst;
-		xEnd = mWClient - mXDst;
+		xEnd = QMIN(pDoc->mWDst, mWClient - mXDst);
+		gap = (sDst - (xEnd - xStart)) * QIMG_DST_RGB_BYTES;
 	}
 
 	if (pDoc->mInterpol) {
@@ -446,14 +448,14 @@ void CComparatorView::DrawHighZoomCells(CComparatorDoc *pDoc, ComparatorPane *pa
 		yEnd = pDoc->mHDst;
 	} else {
 		yStart = -mYDst;
-		yEnd = mHClient - mYDst - mRcControls.bottom;
+		yEnd = QMIN(pDoc->mHDst, mHClient - mYDst - mRcControls.bottom);
 	}
 	if (mXDst > 0) {
 		xStart = 0;
 		xEnd = pDoc->mWDst;
 	} else {
 		xStart = -mXDst;
-		xEnd = mWClient - mXDst;
+		xEnd = QMIN(pDoc->mWDst, mWClient - mXDst);
 	}
 
 	long yBase = mYDst > 0 ? mYDst : 0;
