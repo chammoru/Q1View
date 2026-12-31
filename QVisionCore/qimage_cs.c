@@ -330,24 +330,15 @@ int qimage_bgr888_load_info(int w, int h, int *bufoff2, int *bufoff3)
 void qimage_bgr888_to_bgr888(qu8 *bgr, qu8 *src_bgr, qu8 *n1, qu8 *n2,
 							 int s_bgr, int w, int h)
 {
-	int i, j;
-	int gap;
-
-	gap = (s_bgr - w) * 3;
-
-	for (i = 0; i < h; i++)
-	{
-		for (j = 0; j < w; j++)
-		{
-			*bgr++ = src_bgr[0];
-			*bgr++ = src_bgr[1];
-			*bgr++ = src_bgr[2];
-
-			src_bgr += 3;
-		}
-
-		bgr += gap;
+	if (w <= 0 || h <= 0) return;
+	const size_t row = (size_t)w * 3;
+	if (s_bgr == w) {
+		if (bgr != src_bgr) memcpy(bgr, src_bgr, row * h);
+		return;
 	}
+	// Packed input, destination stride in pixels. Leave padding untouched.
+	for (int i = 0; i < h; ++i)
+		memcpy(bgr + (size_t)i * s_bgr * 3, src_bgr + i * row, row);
 }
 
 int qimage_bgr565_load_info(int w, int h, int *bufoff2, int *bufoff3)

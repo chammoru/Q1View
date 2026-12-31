@@ -8,6 +8,8 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ### Changed
 
+- Windows Comparator: reduce frame copying during navigation and playback, especially when comparing 4K videos.
+
 - Windows Viewer and Comparator: reduce delays when switching files, seeking again, or closing the app during a long seek in indexed constant-frame-rate videos.
 
 ---

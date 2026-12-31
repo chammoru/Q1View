@@ -26,6 +26,8 @@ class FileScanThread : public SThread
 	unsigned mDecodeCounts[4] = {};
 	// Independently replaceable pair slots keep unrelated in-flight work valid.
 	std::shared_ptr<const CurrentComparisonRequest> mPending[3];
+	std::shared_ptr<ComparatorPane> mSpare[4];
+	void retireCurrent(std::shared_ptr<const CurrentComparisonRequest>& request);
 	unsigned long long mLatestRequest[3] = {}, mCurrentMeasureCounts[3] = {};
 	int mNextCurrentTarget = 0;
 	bool mLiveRunning = false;
@@ -55,6 +57,7 @@ public:
 	void setPairError(int target, const CString& error, int metric = -1);
 	unsigned decodeCount(int slot) const;
 	void queueCurrent(std::shared_ptr<const CurrentComparisonRequest> request);
+	std::shared_ptr<ComparatorPane> takeSpare(int slot);
 	bool copyCurrent(int target, unsigned long long request, PairCurrentResult& result) const;
 	unsigned long long currentMeasureCount(int target) const;
 	unsigned pendingCurrentMask() const;

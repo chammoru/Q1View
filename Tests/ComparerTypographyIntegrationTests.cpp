@@ -170,6 +170,17 @@ void CheckCurrentRequestIsolation(CComparatorDoc* doc) {
 	worker.queueCurrent(TestCurrentRequest(doc,105,14)); worker.cancelCurrent();
 	Check(!worker.pendingCurrentMask() && !worker.hasWork() && !worker.copyCurrent(1,1,resultB) && !worker.copyCurrent(1,0,resultB),
 		"cancelling clears all pending slots and rejects old or zero request IDs");
+	FileScanThread recycling(doc);
+	auto shared = TestCurrentRequest(doc,106,14);
+	const auto* reference = shared->sources[0]->rgbBuf;
+	recycling.queueCurrent(std::move(shared));
+	recycling.threadLoop();
+	Check(!recycling.takeSpare(0), "reference stays owned while other comparisons still need it");
+	recycling.threadLoop();
+	recycling.threadLoop();
+	auto spare = recycling.takeSpare(0);
+	Check(spare && spare->rgbBuf == reference && !recycling.takeSpare(0),
+		"last consumer returns the reference buffer exactly once");
 }
 
 void CheckFooterAlignment(CComparatorDoc* doc) {
@@ -374,6 +385,15 @@ int RunComparerTypographyTests() {
 				Check(reference.size() == size_t(count) && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
 				auto& pane = doc->mPane[0];
 				Check(pane.origSceneSize == videoPixels.size(), "VFR comparison uses source dimensions");
+				WaitForAnalysis(doc);
+				// Publication precedes recycling. Wait for the worker to leave MeasureCurrent.
+				const auto recycleDeadline = GetTickCount64() + 5000;
+				while (doc->mFileScanThread->hasWork() && GetTickCount64() < recycleDeadline) Pump(10);
+				auto spare = doc->mFileScanThread->takeSpare(0);
+				Check(spare && spare->rgbValid && !spare->origBuf &&
+					spare->rgbBufSize == videoPixels.size() &&
+					std::equal(reference[0].begin(), reference[0].end(), spare->rgbBuf),
+					"RGB metric snapshot keeps displayed pixels without duplicating original planes");
 				doc->SetScenes(12);
 				doc->OffsetScenes(1);
 				doc->TogglePlay();

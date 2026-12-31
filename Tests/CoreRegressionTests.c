@@ -335,6 +335,19 @@ static void test_metrics(void)
 	}
 }
 
+static void test_bgr_stride(void)
+{
+	qu8 packed[27], padded[36], expected[36], tight[27];
+	for (int i = 0; i < 27; ++i) packed[i] = (qu8)(i + 1);
+	memset(padded, 0xcd, sizeof padded);
+	memset(expected, 0xcd, sizeof expected);
+	for (int i = 0; i < 3; ++i) memcpy(expected + i * 12, packed + i * 9, 9);
+	qimage_bgr888_to_bgr888(padded, packed, NULL, NULL, 4, 3, 3);
+	check_bytes("BGR rows preserve destination padding", padded, expected, sizeof padded);
+	qimage_bgr888_to_bgr888(tight, packed, NULL, NULL, 3, 3, 3);
+	check_bytes("packed BGR frame", tight, packed, sizeof tight);
+}
+
 int main(void)
 {
 	test_raw_layouts();
@@ -343,6 +356,7 @@ int main(void)
 	test_tiled_and_packed_native_samples();
 	test_yuv_display_conversions();
 	test_rgb_display_conversions();
+	test_bgr_stride();
 	test_metrics();
 
 	if (failures != 0) {
