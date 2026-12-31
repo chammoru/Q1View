@@ -119,6 +119,11 @@ CComparatorDoc::CComparatorDoc()
 CComparatorDoc::~CComparatorDoc()
 {
 	mSequenceWorkers.Stop();
+	// Ask both scan threads to stop before waiting for either. Otherwise the base
+	// scan starts measuring another frame while the LPIPS thread finishes its
+	// inference, and exit has to wait for that frame as well.
+	if (mLpipsScanThread) mLpipsScanThread->requestExit();
+	mFileScanThread->requestExit();
 	StopLpipsScanThread();
 
 	mFileScanThread->requestExitAndWait();
