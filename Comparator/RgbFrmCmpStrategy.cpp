@@ -34,7 +34,8 @@ BYTE *RgbFrmCmpStrategy::ConvertToRgb888(SQPane *pane, int w, int h)
 }
 
 void RgbFrmCmpStrategy::RecordMetrics(BYTE *a, BYTE *b,
-									  double metrics[METRIC_COUNT][QPLANES]) const
+									  double metrics[METRIC_COUNT][QPLANES],
+									  const std::function<bool()> &cancelled) const
 {
 	int stride = ROUNDUP_DWORD(mW);
 
@@ -45,9 +46,8 @@ void RgbFrmCmpStrategy::RecordMetrics(BYTE *a, BYTE *b,
 		if (qminfo->lazy || qminfo->measure == NULL)
 			continue;
 
-		metric[0] = qminfo->measure(a, b, mW, mH, stride, 3);
-		metric[1] = qminfo->measure(a + 1, b + 1, mW, mH, stride, 3);
-		metric[2] = qminfo->measure(a + 2, b + 2, mW, mH, stride, 3);
+		for (int p = 0; p < QPLANES && !cancelled(); p++)
+			metric[p] = qminfo->measure(a + p, b + p, mW, mH, stride, 3);
 	}
 }
 
@@ -107,7 +107,8 @@ CString RgbFrmCmpStrategy::CropScore(ComparatorPane *paneA, ComparatorPane *pane
 
 void RgbFrmCmpStrategy::DiffNMetrics(SQPane *paneA, SQPane *paneB,
 									 double metrics[METRIC_COUNT][QPLANES],
-									 list<RLC> rlc[QPLANES]) const
+									 list<RLC> rlc[QPLANES],
+									 const std::function<bool()> &cancelled) const
 {
 	int stride = ROUNDUP_DWORD(mW);
 
@@ -118,7 +119,7 @@ void RgbFrmCmpStrategy::DiffNMetrics(SQPane *paneA, SQPane *paneB,
 	QCalRLC(a + 1, b + 1, mW, mH, stride, 3, &rlc[1]);
 	QCalRLC(a + 2, b + 2, mW, mH, stride, 3, &rlc[2]);
 
-	RecordMetrics(a, b, metrics);
+	RecordMetrics(a, b, metrics, cancelled);
 }
 
 void RgbFrmCmpStrategy::AllocBuffer(SQPane *paneL, SQPane *paneR) const

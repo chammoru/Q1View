@@ -5,6 +5,8 @@
 #include "qimage_metrics.h"
 #include "QMath.h"
 
+#include <functional>
+
 struct IFrmCmpStrategy
 {
 	int mW, mH;
@@ -26,11 +28,15 @@ struct IFrmCmpStrategy
 	// crop is handled separately via the LPIPS engine.
 	virtual CString CropScore(ComparatorPane *paneA, ComparatorPane *paneB, int metricIdx,
 		int l, int t, int r, int b) const = 0;
+	// Asks |cancelled| before every plane of a metric, so that a worker does not have to
+	// finish the frame before it stops. The results of a cancelled call are incomplete.
 	virtual void DiffNMetrics(SQPane *paneA, SQPane *paneB,
-		double metrics[METRIC_COUNT][QPLANES], list<RLC> rlc[QPLANES]) const = 0;
+		double metrics[METRIC_COUNT][QPLANES], list<RLC> rlc[QPLANES],
+		const std::function<bool()> &cancelled) const = 0;
 	virtual void AllocBuffer(SQPane *paneL, SQPane *paneR) const = 0;
 	virtual void FlagTotalDiffLine(const list<RLC> rlc[QPLANES], bool *flags, int n) const = 0;
-	virtual void RecordMetrics(BYTE *a, BYTE *b, double metrics[METRIC_COUNT][QPLANES]) const = 0;
+	virtual void RecordMetrics(BYTE *a, BYTE *b, double metrics[METRIC_COUNT][QPLANES],
+		const std::function<bool()> &cancelled) const = 0;
 	virtual void RecordMetrics(BYTE* a, BYTE* b, int metricIdx,
 		std::vector<CString>& scores) const = 0;
 

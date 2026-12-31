@@ -21,7 +21,8 @@ class YuvFrmCmpStrategy : public IFrmCmpStrategy
 		return buf;
 	}
 
-	void RecordMetrics(BYTE *a, BYTE *b, double metrics[METRIC_COUNT][QPLANES]) const;
+	void RecordMetrics(BYTE *a, BYTE *b, double metrics[METRIC_COUNT][QPLANES],
+		const std::function<bool()> &cancelled) const;
 	void RecordMetrics(BYTE* a, BYTE* b, int metricIdx, std::vector<CString>& scores) const;
 
 public:
@@ -34,7 +35,8 @@ public:
 	virtual CString CropScore(ComparatorPane *paneA, ComparatorPane *paneB, int metricIdx,
 		int l, int t, int r, int b) const;
 	virtual void DiffNMetrics(SQPane *paneA, SQPane *paneB,
-		double metrics[METRIC_COUNT][QPLANES], list<RLC> rlc[QPLANES]) const;
+		double metrics[METRIC_COUNT][QPLANES], list<RLC> rlc[QPLANES],
+		const std::function<bool()> &cancelled) const;
 	virtual void AllocBuffer(SQPane *paneL, SQPane *paneR) const;
 	virtual void FlagTotalDiffLine(const list<RLC> rlc[QPLANES], bool *flags, int n) const;
 };

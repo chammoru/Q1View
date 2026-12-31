@@ -12,6 +12,7 @@
 #include "../Comparator/FrmInfoView.h"
 #include "../Comparator/FrmsInfoView.h"
 #include "../Comparator/LpipsEngine.h"
+#include "../Comparator/LpipsScanThread.h"
 #include <oleacc.h>
 #pragma comment(lib, "oleacc.lib")
 #include "Q1UiFontWin.h"
@@ -193,6 +194,136 @@ void CheckCurrentRequestIsolation(CComparatorDoc* doc) {
 	holding.threadLoop();
 	Check(!holding.takeSpare(0) && holding.takeSpare(1).get() == target,
 		"a snapshot still referenced outside its finished request is not offered for reuse");
+}
+
+// Asks the worker to stop while it is comparing a frame.
+class StopDuringMetricStrategy : public RgbFrmCmpStrategy {
+public:
+	FileScanThread* worker=nullptr;
+	mutable bool reached=false;
+	void DiffNMetrics(SQPane* a,SQPane* b,double metrics[METRIC_COUNT][QPLANES],list<RLC> rlc[QPLANES],
+		const std::function<bool()>& cancelled) const override {
+		const bool before=cancelled();
+		worker->requestExit();
+		reached=!before && cancelled();
+	}
+};
+
+void CheckMetricCancellation(CComparatorDoc* doc) {
+	{
+		FileScanThread worker(doc);
+		StopDuringMetricStrategy stopping; stopping.Setup(doc->mW,doc->mH); stopping.worker=&worker;
+		auto request=TestCurrentRequest(doc,1,2); request->strategies[0]=&stopping;
+		PairCurrentResult result;
+		worker.queueCurrent(request); worker.threadLoop();
+		Check(stopping.reached && !worker.copyCurrent(1,1,result),"a stop reaches a frame comparison in progress and its result is dropped");
+	}
+	// Every plane is a place to stop, and offering to stop does not change what is measured.
+	for (int target:{1,2}) {
+		constexpr double untouched=-1000;
+		const auto measure=[&](int planes) {
+			std::vector<double> values(METRIC_COUNT*QPLANES,untouched);
+			std::list<RLC> lines[QPLANES];
+			doc->PairStrategy(target)->DiffNMetrics(doc->mPane,doc->mPane+target,
+				reinterpret_cast<double(*)[QPLANES]>(values.data()),lines,[&] { return planes--<=0; });
+			return values;
+		};
+		const auto all=measure(METRIC_COUNT*QPLANES);
+		bool exact=true;
+		int measured=0;
+		for (int metric:{METRIC_PSNR_IDX,METRIC_SSIM_IDX}) for (int plane=0;plane<QPLANES;++plane) {
+			auto expected=all;
+			std::fill(expected.begin()+metric*QPLANES+plane,expected.end(),untouched);
+			exact=exact && all[metric*QPLANES+plane]!=untouched && measure(measured++)==expected;
+		}
+		Check(exact,"a frame comparison stops before the next plane and keeps the planes it has measured");
+	}
+}
+
+// Lets |skip| LPIPS inferences run and holds the next one right before it starts until a stop reaches it, so that the
+// checks below do not depend on timing. The time limits only end a failing run.
+struct HeldInference {
+	CComparatorDoc* doc;
+	std::atomic_int left, held{0}, missed{0};
+	explicit HeldInference(CComparatorDoc* document,int skip=0) : doc(document), left(skip) {
+		LpipsEngine::getInstance().runProbe=[this](const LpipsCancelToken* token) {
+			if (left-->0) return;
+			++held;
+			for (const ULONGLONG end=GetTickCount64()+10000; !token->cancelled() && GetTickCount64()<end;) Sleep(1);
+			if (!token->cancelled()) ++missed;
+		};
+	}
+	~HeldInference() { doc->StopAnalysis(); LpipsEngine::getInstance().runProbe=nullptr; }
+	void Wait() const { for (const ULONGLONG end=GetTickCount64()+10000; !held && GetTickCount64()<end;) Pump(1); }
+	bool Ended() const { return held==1 && !missed; }
+};
+
+void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sources) {
+	auto& engine=LpipsEngine::getInstance();
+	auto* scanner=doc->mFileScanThread;
+	const auto score=[&](int target,LpipsCancelToken* token) {
+		return engine.distance(doc->mPane[0].rgbBuf,doc->mPane[target].rgbBuf,doc->mW,doc->mH,ROUNDUP_DWORD(doc->mW)*3,token);
+	};
+	// The number of stored LPIPS scores, or -1 when an error is recorded.
+	const auto stored=[&] {
+		int scores=0;
+		for (int target:doc->ComparisonTargets()) {
+			const auto summary=scanner->summary(target);
+			if (!summary.error.IsEmpty() || !summary.metricError[2].IsEmpty()) return -1;
+			scores+=summary.measured[2];
+		}
+		return scores;
+	};
+	doc->SelectMetric(METRIC_PSNR_IDX); doc->mHasSelection=false;
+	Check(doc->OpenMultiFiles(sources),"sources reopen without LPIPS scores"); WaitForAnalysis(doc);
+	doc->StopAnalysis();
+	const double expected=score(1,nullptr);
+	{
+		LpipsCancelToken before,during,next;
+		before.cancel();
+		engine.runProbe=[&](const LpipsCancelToken*) { during.cancel(); };
+		const double interrupted=score(1,&during);
+		engine.runProbe=nullptr;
+		Check(std::isfinite(expected) && std::isnan(interrupted) && std::isnan(score(1,&during)) && std::isnan(score(1,&before)),
+			"a stop ends the LPIPS inference about to run and every later one with the same token");
+		Check(score(1,&next)==expected,"an ended LPIPS inference leaves the model usable for the next token");
+	}
+	{
+		HeldInference probe(doc,1);
+		LpipsScanThread worker(doc,scanner,2);
+		worker.run(); probe.Wait(); worker.requestExit(); worker.requestExitAndWait();
+		double kept[QPLANES]={};
+		Check(probe.Ended() && stored()==1 && scanner->copyMetrics(0,2,kept,1) && fabs(kept[0]-expected)<1e-6,
+			"stopping the LPIPS scan ends its inference without an error and keeps the score it had finished");
+	}
+	{
+		HeldInference probe(doc);
+		FileScanThread worker(doc);
+		PairCurrentResult result;
+		auto request=TestCurrentRequest(doc,1,2); request->metric=2;
+		worker.queueCurrent(request); worker.ensureRunning(); probe.Wait(); worker.requestExit(); worker.requestExitAndWait();
+		Check(probe.Ended() && !worker.copyCurrent(1,1,result),"stopping the base scan ends its LPIPS measurement without publishing an error");
+		engine.runProbe=nullptr;
+		request=TestCurrentRequest(doc,2,2); request->metric=2;
+		worker.queueCurrent(request); worker.ensureRunning(); worker.join();
+		CString text; text.Format(_T("%s %.4f"),CString(CA2W(qmetric_info_table[2].name)).GetString(),expected);
+		Check(worker.copyCurrent(1,2,result) && result.state==_T("Ready") && result.full==text,"the base scan measures LPIPS again after a stop");
+	}
+	{
+		// Both workers want the engine: one is held inside it and the other one waits for it or is about to.
+		HeldInference probe(doc);
+		doc->SelectMetric(2); probe.Wait(); doc->SelectMetric(METRIC_PSNR_IDX);
+		Check(probe.Ended() && !doc->IsLpipsScanRunning() && stored()==1,"switching the metric does not wait for an LPIPS inference in flight");
+	}
+	doc->SelectMetric(2); WaitForAnalysis(doc,30000);
+	bool complete=true;
+	for (int target:doc->ComparisonTargets()) {
+		double cached[QPLANES];
+		const auto summary=scanner->summary(target);
+		complete=complete && summary.metricError[2].IsEmpty() && summary.measured[2]==summary.eligible &&
+			scanner->copyMetrics(0,2,cached,target) && fabs(cached[0]-score(target,nullptr))<1e-6;
+	}
+	Check(complete,"an LPIPS scan stopped in flight restarts and completes with the directly measured scores");
 }
 
 void CheckFooterAlignment(CComparatorDoc* doc) {
@@ -1073,6 +1204,7 @@ int RunComparerTypographyTests() {
 				CString direct; doc->PairStrategy(target)->CalMetrics(doc->mPane,doc->mPane+target,0,direct); direct.Replace(_T("inf"),_T("\x221e"));
 				Check(doc->mPairResults[target-1].full==direct,"mixed-mode background current result equals direct native strategy result");
 			}
+			CheckMetricCancellation(doc);
 			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{
@@ -1115,6 +1247,7 @@ int RunComparerTypographyTests() {
 			doc->mFileScanThread->setPairError(2,_T("test model failure"),2);
 			doc->SelectMetric(2); WaitForAnalysis(doc);
 			Check(doc->mFileScanThread->summary(2).metricError[2].IsEmpty(),"reselecting a backend clears stale failure state while retaining valid cached scores");
+			CheckLpipsCancellation(doc,{a.path,bSource.path,c.path,dSource.path});
 			doc->SelectMetric(0); doc->mHasSelection=false; doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{
