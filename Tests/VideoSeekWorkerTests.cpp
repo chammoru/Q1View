@@ -674,19 +674,22 @@ void cancelCfrWalk(const std::wstring& path, const q1::VideoTimeline& timeline,
 	check(notes.count() == 1 && cap.grabs == 9 && cap.sets == 2, "no stale CFR walk or notification", cap.grabs, cap.sets);
 }
 
+// Records the frame number of the last direct seek.
+struct HintCapture : CountingCapture {
+	double hint = -1;
+	bool set(int property, double value) override
+	{
+		if (property == cv::CAP_PROP_POS_FRAMES) hint = value;
+		return CountingCapture::set(property, value);
+	}
+};
+
 // 23.976 fps, sync sample every 48 frames. The frame number of sync sample 240 recomputed from its
 // timestamp rounds up to 241, which would aim the direct seek one frame past the request and fall back
 // to walking from the previous sync sample. The sample's own ordinal must be used instead.
 void cfrHintRounding(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref)
 {
-	struct HintCapture : CountingCapture {
-		double hint = -1;
-		bool set(int property, double value) override
-		{
-			if (property == cv::CAP_PROP_POS_FRAMES) hint = value;
-			return CountingCapture::set(property, value);
-		}
-	} cap;
+	HintCapture cap;
 	if (!q1::openVideoCaptureW(cap, path)) { check(false, "open CFR rounding fixture"); return; }
 	const long key = 240, index = key + 17;
 	const double fps = cap.get(cv::CAP_PROP_FPS), keyMs = key * 1001.0 / 24.0;
@@ -695,6 +698,28 @@ void cfrHintRounding(const std::wstring& path, const q1::VideoTimeline& timeline
 	check(timeline.read(cap, frame, index) && !frame.empty() && hashOf(frame) == ref[index],
 		"CFR read 17 frames past a sync sample shows the exact frame");
 	check(cap.sets == 1 && cap.hint == index, "CFR hint uses the sync sample's ordinal: one direct seek", cap.sets, long(cap.hint));
+}
+
+// Open GOP: sync frames 48 and 96 each have two leading B-frames, shown before the sync frame but decoded
+// after it. A direct seek finds the sync sample by decode position, so it already lands on frame 96 when
+// asked for 110 (96 + 16 - 2), not only at 112. One frame earlier it would land on frame 48 and decode the
+// whole GOP inside OpenCV, so that request must still take the cancellable walk from the previous sync sample.
+void openGopLead(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref)
+{
+	const long key = 96, previousKey = 48, lead = 2;
+	for (long index = key + 16 - lead - 1; index <= key + 16; ++index) {
+		HintCapture cap;
+		if (!q1::openVideoCaptureW(cap, path)) { check(false, "open the open-GOP fixture"); return; }
+		cv::Mat frame;
+		check(timeline.read(cap, frame, index) && !frame.empty() && hashOf(frame) == ref[index],
+			"open-GOP read near a sync sample shows the exact frame", index);
+		if (index < key + 16 - lead)
+			check(cap.sets == 1 && cap.hint == previousKey + 17,
+				"before the leading-frame range the walk starts at the previous sync sample", index, long(cap.hint));
+		else
+			check(cap.sets == 1 && cap.grabs == 1 && cap.hint == index,
+				"a sync sample with leading frames is reached by one direct seek", index, long(cap.hint));
+	}
 }
 
 void realFile(const std::wstring& path, long expected)
@@ -717,6 +742,7 @@ void realFile(const std::wstring& path, long expected)
 	check(timeline.indexed(), "fixture timeline indexed");
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
 	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
+	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
 	Notes notes;
 	long wrong = 0, wrongNext = 0, stepSeeks = 0, steps = 0, seeks = 0, empty = 0;
 	const auto start = Clock::now();
@@ -784,6 +810,7 @@ int wmain(int argc, wchar_t** argv)
 		// Run from the repository root. Never silently skip missing fixtures.
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
+			{L"cfr-open-gop48.mp4", 144},
 			{L"seek-vfr.mp4", 90}, {L"seek-vfr-reverse.mp4", 90},
 			{L"vfr-gte.mp4", 390}, {L"vfr-lt.mp4", 390},
 			{L"vfr-idle-middle.mp4", 7320}, {L"vfr-single-gop.mp4", 1220}
