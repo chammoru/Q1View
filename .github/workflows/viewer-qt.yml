@@ -9,6 +9,23 @@ on:
       - 'docs/**'
       - 'LICENSE'
       - '.gitignore'
+      # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
+      - 'Viewer/**'
+      - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
+      - 'Tests/*.vcxproj'
+      - 'Tests/ComparerTypographyIntegrationTests.cpp'
+      - 'Tests/GalleryIntegrationTests.cpp'
+      - 'Tests/GalleryLayoutTests.cpp'
+      - 'Tests/HdrToneMapTests.cpp'
+      - 'Tests/ImageScalingTests.cpp'
+      - 'Tests/VideoOrientationTests.cpp'
+      - 'Tests/VideoSeekWorkerTests.cpp'
+      - 'Tests/ViewerDirectoryTests.cpp'
+      - 'Tests/WindowsUiTypographyTests.cpp'
+      - 'Tests/fixtures/*.mp4'
   pull_request:
     branches:
       - master
@@ -17,6 +34,23 @@ on:
       - 'docs/**'
       - 'LICENSE'
       - '.gitignore'
+      # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
+      - 'Viewer/**'
+      - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
+      - 'Tests/*.vcxproj'
+      - 'Tests/ComparerTypographyIntegrationTests.cpp'
+      - 'Tests/GalleryIntegrationTests.cpp'
+      - 'Tests/GalleryLayoutTests.cpp'
+      - 'Tests/HdrToneMapTests.cpp'
+      - 'Tests/ImageScalingTests.cpp'
+      - 'Tests/VideoOrientationTests.cpp'
+      - 'Tests/VideoSeekWorkerTests.cpp'
+      - 'Tests/ViewerDirectoryTests.cpp'
+      - 'Tests/WindowsUiTypographyTests.cpp'
+      - 'Tests/fixtures/*.mp4'
   workflow_dispatch:
 
 permissions:
