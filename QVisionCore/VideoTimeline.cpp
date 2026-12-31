@@ -95,6 +95,9 @@ bool hasSyncGroup(FileReader& file, Box table)
 	}
 	return false;
 }
+
+// OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
+constexpr int seekPreroll = 16;
 }
 
 void VideoTimeline::open(const std::wstring& path, long count)
@@ -218,9 +221,7 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 	long previous = -1;
 	for (int attempt = 0; attempt < 2 && key != syncOrdinals.begin();) {
 		--key;
-		// OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
 		// Aim just past the sync timestamp so rounding won't select the prior GOP.
-		constexpr int seekPreroll = 16;
 		const long distance = index - *key;
 		// At exactly +16, a direct CFR seek lands on this sync sample
 		// after preroll. Skipping it would walk the entire previous GOP.
@@ -250,5 +251,19 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 		if (!hint || back > 512) return false;
 		hint = (std::max)(0L, hint - back);
 	}
+}
+
+// Mirrors the first anchor that read() tries. If it misses, read() starts even
+// earlier: index - seekStart(index) is the least a seek decodes before index.
+long VideoTimeline::seekStart(long index) const
+{
+	auto key = std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index);
+	while (key != syncOrdinals.begin()) {
+		--key;
+		const long distance = index - *key;
+		const long lead = syncLeads[key - syncOrdinals.begin()];
+		if (!*key || distance > seekPreroll || (constantRate && distance >= seekPreroll - lead)) return *key;
+	}
+	return -1;
 }
 }

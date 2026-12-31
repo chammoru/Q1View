@@ -25,6 +25,8 @@ public:
 	void open(const std::wstring& path, long count);
 	bool indexed() const { return !milliseconds.empty(); }
 	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {}) const;
+	// Sync frame that read(index) starts decoding from, -1 if unknown.
+	long seekStart(long index) const;
 private:
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;

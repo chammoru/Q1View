@@ -51,7 +51,8 @@ long idOf(const cv::Mat& m)
 // A capture that never touches a codec: frame i is a 2x2 image whose pixel encodes i.
 struct FakeCapture : cv::VideoCapture {
 	long count = 1000;
-	long pos = 0, grabbed = -1;
+	long pos = 0, grabbed = -1, hint = -1;
+	double frameMs = 0; // VideoTimeline::read() checks the timestamp of every frame it grabs
 	std::atomic<long> sets{0}, grabs{0}, retrieves{0};
 	std::atomic<int> inside{0};
 	std::atomic<bool> overlap{false}, testOwns{true}, retrieveFails{false};
@@ -93,7 +94,7 @@ struct FakeCapture : cv::VideoCapture {
 		++sets;
 		maybeGate(Set);
 		if (value < 0 || value >= count) return false;
-		pos = long(value);
+		pos = hint = long(value);
 		grabbed = -1;
 		return true;
 	}
@@ -118,7 +119,8 @@ struct FakeCapture : cv::VideoCapture {
 	}
 	double get(int property) const override
 	{
-		return property == cv::CAP_PROP_FPS ? 30.0 : property == cv::CAP_PROP_FRAME_COUNT ? double(count) : 0.0;
+		return property == cv::CAP_PROP_FPS ? 30.0 : property == cv::CAP_PROP_FRAME_COUNT ? double(count) :
+			property == cv::CAP_PROP_POS_MSEC ? grabbed * frameMs : 0.0;
 	}
 	bool isOpened() const override { return true; }
 
@@ -149,6 +151,8 @@ struct Notes {
 	long count() { std::lock_guard<std::mutex> lock(m); return n; }
 };
 
+const std::wstring kGop60 = L"Tests/fixtures/cfr-gop.mp4"; // 150 frames, sync frames 0, 60 and 120
+
 struct Rig {
 	FakeCapture cap;
 	q1::VideoTimeline timeline; // default: not indexed, so read() uses readVideoFrameAt()
@@ -161,6 +165,15 @@ struct Rig {
 		cap.setGatesOff(true);
 		worker.stop();
 		check(!cap.overlap && cap.strayCalls == 0, "exclusive capture ownership", cap.strayCalls);
+	}
+
+	// Use the timeline of a constant 30 fps fixture. The frames stay fake, no codec is involved.
+	void index(const std::wstring& path, long frames)
+	{
+		timeline.open(path, frames);
+		check(timeline.indexed(), "fixture timeline indexed for the fake capture");
+		cap.count = frames;
+		cap.frameMs = 1000.0 / 30;
 	}
 
 	bool req(long index, long next, bool relative)
@@ -353,6 +366,7 @@ long setsFor(long from, long to, bool relative)
 	return r.cap.sets - sets;
 }
 
+// Without an index the cost of a seek is unknown, so fixed limits decide. longBacklog() has the indexed cases.
 void walkLimits()
 {
 	check(setsFor(10, 10 + 64, true) == 0, "relative distance 63 walks");
@@ -518,9 +532,10 @@ void stopping()
 
 // Seeded schedule explorer: the worker is parked at every capture call and advances only
 // when the test grants one call, so a seed always replays the same interleaving.
-void fuzz(unsigned seed, int operations)
+void fuzz(unsigned seed, int operations, bool backlog = false)
 {
 	Rig r;
+	if (backlog) r.index(kGop60, 150);
 	std::mt19937 rng(seed);
 	auto pick = [&](long n) { return long(rng() % unsigned(n)); };
 	long cur = 0, next = -1, want = 0;
@@ -584,7 +599,7 @@ void fuzz(unsigned seed, int operations)
 			request(want, false);
 		} else if (op < 82) {
 			const long base = r.worker.pending() >= 0 ? r.worker.requested() : cur;
-			const long step = base + (pick(4) ? 1 : -1);
+			const long step = base + (pick(4) ? backlog ? 1 + pick(120) : 1 : -1);
 			if (step >= 0 && step < r.cap.count) {
 				want = step;
 				request(step, true);
@@ -615,6 +630,94 @@ void fuzz(unsigned seed, int operations)
 	check(bad || cur == want, "fuzz: settles on the last requested frame", cur, want);
 	check(r.cap.strayCalls == 0, "fuzz: capture untouched while the caller owns it", r.cap.strayCalls);
 	check(!r.cap.overlap, "fuzz: capture never used by two threads at once");
+}
+
+// ---- backlogs of 64 or more steps on an indexed file ----------------------
+
+// Sync frames 0, 60 and 120. OpenCV starts 16 frames before the frame it seeks to, so a seek to 76..135 decodes from 60
+// and one to 136 or later from 120. Steps walk any distance as long as that start is not ahead of the capture.
+void longBacklog()
+{
+	const struct { long next, target; bool relative, walks; const char* what; } cases[] = {
+		{60, 135, true, true, "a seek would start on the frame the capture stands at"},
+		{59, 135, true, false, "a seek would start one frame ahead of the capture"},
+		{60, 136, true, false, "the next sync frame is close enough to the target"},
+		{71, 135, true, true, "distance 64 inside one GOP"},
+		{0, 75, true, true, "first GOP"},
+		{0, 76, true, false, "second GOP reached by a seek"},
+		{74, 137, true, true, "distance 63 walks even past a sync frame"},
+		{73, 137, true, false, "distance 64 past a sync frame"},
+		{60, 135, false, false, "an absolute jump keeps its own limit"},
+		{120, 135, false, true, "absolute distance 15"},
+		{119, 135, false, false, "absolute distance 16"},
+	};
+	for (const auto& c : cases) {
+		Rig r;
+		r.index(kGop60, 150);
+		if (c.next) check(r.go(c.next - 1, -1, false) == c.next - 1, "seed position", c.next);
+		long sets = r.cap.sets, grabs = r.cap.grabs, retrieves = r.cap.retrieves;
+		check(r.go(c.target, c.next, c.relative) == c.target, "backlog shows the frame it ends on", c.next, c.target);
+		check((r.cap.sets == sets) == c.walks, c.what, c.next, c.target);
+		if (c.walks) check(r.cap.grabs == grabs + c.target - c.next + 1 && r.cap.retrieves == retrieves + 1,
+			"a walk grabs every frame once and retrieves only the last", r.cap.grabs - grabs, r.cap.retrieves - retrieves);
+		sets = r.cap.sets, grabs = r.cap.grabs;
+		check(r.go(c.target + 1, c.target + 1, true) == c.target + 1 && r.cap.sets == sets && r.cap.grabs == grabs + 1,
+			"the step after a backlog continues from its last frame", c.next, c.target);
+	}
+}
+
+// A long walk must stay as easy to replace as a short one.
+void absoluteDuringBacklog()
+{
+	for (const bool ahead : {false, true}) {
+		Rig r;
+		r.index(kGop60, 150);
+		check(r.go(59, -1, false) == 59, "seed position");
+		r.cap.armGrab(100);
+		r.req(135, 60, true); // 76 frames
+		r.cap.waitBlocked();
+		const long target = ahead ? 110 : 20, sets = r.cap.sets, grabs = r.cap.grabs, notes = r.notes.count();
+		check(sets == 1, "the backlog is being walked", sets);
+		r.req(target, -1, false);
+		check(r.worker.pending() == target && r.worker.requested() == target, "absolute target replaces the backlog", r.worker.pending(), r.worker.requested());
+		r.cap.unblock();
+		r.notes.waitFor(notes + 1);
+		check(r.take() == target && r.notes.count() == notes + 1, "only the absolute target is delivered", target);
+		// The grab in flight, then either the 10 frames up to 110 or a seek to 0 and the 21 frames up to 20.
+		check(r.cap.sets == sets + (ahead ? 0 : 1) && r.cap.grabs == grabs + (ahead ? 11 : 22),
+			"the walk stops after the call in flight", r.cap.sets - sets, r.cap.grabs - grabs);
+		const long after = r.cap.sets;
+		check(r.go(target + 1, target + 1, true) == target + 1 && r.cap.sets == after, "stepping continues from the absolute target", target);
+	}
+}
+
+// The rule above trusts seekStart() to describe what read() does. Compare them for every frame of a constant-rate file.
+void seekStartMatchesRead(const std::wstring& path, long frames)
+{
+	Rig r;
+	r.index(path, frames);
+	r.cap.testOwns = false; // read() is called right here, not by the worker
+	long wrong = 0, first = -1;
+	for (long i = 0; i < frames; ++i) {
+		const long start = r.timeline.seekStart(i), sets = r.cap.sets;
+		cv::Mat m;
+		const bool read = r.timeline.read(r.cap, m, i) && idOf(m) == i && r.cap.sets == sets + 1;
+		if (read && r.cap.hint == (start == 0 ? 0 : i - start > 16 ? start + 17 : i)) continue;
+		if (!wrong++) first = i;
+	}
+	r.cap.testOwns = true;
+	check(wrong == 0, "seekStart() names the sync frame that read() seeks to", wrong, first);
+}
+
+void seekStarts()
+{
+	check(q1::VideoTimeline().seekStart(100) == -1, "no index, no known start");
+	seekStartMatchesRead(kGop60, 150);
+	seekStartMatchesRead(L"Tests/fixtures/cfr-open-gop48.mp4", 144); // two leading frames per sync frame
+	// A variable-rate seek is not aimed at a sync frame less than 17 frames before the target.
+	q1::VideoTimeline vfr;
+	vfr.open(L"Tests/fixtures/vfr-gte.mp4", 390); // sync frame every 60 frames
+	check(vfr.seekStart(76) == 0 && vfr.seekStart(77) == 60, "variable-rate seek start", vfr.seekStart(76), vfr.seekStart(77));
 }
 
 // ---- real files -----------------------------------------------------------
@@ -991,6 +1094,7 @@ void realFile(const std::wstring& path, long expected)
 	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
 	Notes notes;
 	long wrong = 0, wrongNext = 0, stepSeeks = 0, steps = 0, seeks = 0, empty = 0;
+	long backlogs = 0, walked = 0, wrongBacklog = 0, wrongPlan = 0;
 	const auto start = Clock::now();
 	{
 		q1::VideoSeekWorker worker;
@@ -1019,14 +1123,31 @@ void realFile(const std::wstring& path, long expected)
 			if (hashOf(following) != ref[index + 1]) ++wrongNext;
 			stepSeeks += cap.sets - before;
 		}
+		// A backlog of steps: the frame it ends on and the one after it, whether the worker walks or seeks.
+		for (const long distance : {64L, 90L, 200L}) for (long next = 1; next + distance + 1 < n; next += n / 4 + 7) {
+			const long index = next + distance, seekStart = timeline.seekStart(index);
+			cv::Mat before, last, following;
+			if (!run(next - 1, -1, false, before)) { ++empty; continue; }
+			const long sets = cap.sets;
+			if (!run(index, next, true, last) || last.empty()) { ++empty; continue; }
+			const bool walk = cap.sets == sets;
+			if (walk != (seekStart >= 0 && seekStart <= next)) ++wrongPlan;
+			if (!run(index + 1, index + 1, true, following) || following.empty()) { ++empty; continue; }
+			if (hashOf(last) != ref[index] || hashOf(following) != ref[index + 1]) ++wrongBacklog;
+			++backlogs;
+			walked += walk;
+		}
 	}
 	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
 	printf("%-22ls frames=%ld indexed=%d seeks=%ld wrong=%ld | next-frame steps=%ld wrong=%ld seeks_during_steps=%ld | empty=%ld | %lld ms\n",
 		name.c_str(), n, int(timeline.indexed()), seeks, wrong, steps, wrongNext, stepSeeks, empty, ms);
+	printf("%-22ls backlogs of 64 or more steps=%ld walked=%ld wrong=%ld wrong_plan=%ld\n", name.c_str(), backlogs, walked, wrongBacklog, wrongPlan);
 	check(wrong == 0, "real file: absolute seeks show the exact frame", wrong);
 	check(wrongNext == 0, "real file: the following step shows the exact next frame", wrongNext);
 	check(empty == 0, "real file: no empty results", empty);
 	if (timeline.indexed()) check(stepSeeks == 0, "real file: stepping after a seek never seeks again", stepSeeks);
+	check(wrongBacklog == 0, "real file: a backlog of steps ends on the exact frame and continues from it", wrongBacklog);
+	check(wrongPlan == 0, "real file: a backlog is walked exactly when a seek would start at or before the capture", wrongPlan);
 }
 
 } // namespace
@@ -1055,6 +1176,10 @@ int wmain(int argc, wchar_t** argv)
 	indexPlans();
 	if (argc == 1) {
 		// Run from the repository root. Never silently skip missing fixtures.
+		longBacklog();
+		absoluteDuringBacklog();
+		seekStarts();
+		for (unsigned seed = 1; seed <= 50; ++seed) fuzz(seed, 400, true);
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"cfr-open-gop48.mp4", 144},
