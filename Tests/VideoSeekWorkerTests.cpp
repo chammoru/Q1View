@@ -781,15 +781,17 @@ std::string editList(int version, const std::vector<Edit>& edits)
 
 // Opens a header-only MP4: four frames shown at 40, 80, 120 and 160 ms of track time, decoded in the order
 // 1 4 2 3 with the last decoded one lasting 500 ms, and a 48 kHz audio track. The movie timescale is 1000.
-void openHeader(q1::VideoTimeline& timeline, const std::string& videoEdits, const std::string& audioEdits, long count = 4)
+// The second decoded frame is shown `offset` ms after its decode time of 40 ms.
+void openHeader(q1::VideoTimeline& timeline, const std::string& videoEdits, const std::string& audioEdits, long count = 4,
+	int offset = 120, uint32_t lastStep = 500)
 {
 	auto track = [](const char* kind, uint32_t scale, const std::string& edits, const std::string& table) {
 		return box("trak", edits + box("mdia", box("mdhd", be(0, 12) + be(scale, 4) + be(0, 8)) +
 			box("hdlr", be(0, 8) + kind + be(0, 13)) + box("minf", box("stbl", table))));
 	};
 	const std::string frames =
-		box("stts", be(0, 4) + be(2, 4) + be(3, 4) + be(40, 4) + be(1, 4) + be(500, 4)) +
-		box("ctts", be(0, 4) + be(3, 4) + be(1, 4) + be(40, 4) + be(1, 4) + be(120, 4) + be(2, 4) + be(0, 4));
+		box("stts", be(0, 4) + be(2, 4) + be(3, 4) + be(40, 4) + be(1, 4) + be(lastStep, 4)) +
+		box("ctts", be(0, 4) + be(3, 4) + be(1, 4) + be(40, 4) + be(1, 4) + be(uint32_t(offset), 4) + be(2, 4) + be(0, 4));
 	const std::string movie = box("moov", box("mvhd", be(0, 12) + be(1000, 4) + be(0, 8)) +
 		track("vide", 1000, videoEdits, frames) + track("soun", 48000, audioEdits, ""));
 	const auto path = std::filesystem::temp_directory_path() /
@@ -827,6 +829,12 @@ void headerTimes()
 	openHeader(other, "", "", 5);
 	check(!other.indexed() && other.count() == 0 && other.seconds(0) == -1 && other.ordinalAt(0) == -1,
 		"a file without an index has no times", other.count(), other.ordinalAt(0));
+	q1::VideoTimeline early, backwards;
+	openHeader(early, "", "", 4, -20);
+	sameTime(early.seconds(1), 0.02, "a version-0 composition offset below zero shows its frame first");
+	sameTime(early.seconds(3), 0.1, "and the other frames keep their times");
+	openHeader(backwards, "", "", 4, 120, 0x80000000u);
+	check(!backwards.indexed(), "a decode step below zero leaves the file without an index");
 }
 
 void fixtureTimes()
@@ -834,7 +842,8 @@ void fixtureTimes()
 	// Frame rate of the constant-rate files, and the length in the track header.
 	const struct { const wchar_t* name; long frames; double fps, length; } fixtures[] = {
 		{L"cfr-gop.mp4", 150, 30, 5}, {L"cfr-23976-gop48.mp4", 264, 24000 / 1001.0, 11.011},
-		{L"cfr-open-gop48.mp4", 144, 30, 4.8}, {L"audio-first-vfr.mp4", 20, 0, 1.866667},
+		{L"cfr-open-gop48.mp4", 144, 30, 4.8}, {L"cfr-negative-offsets.mp4", 120, 30, 4},
+		{L"audio-first-vfr.mp4", 20, 0, 1.866667},
 		{L"seek-vfr.mp4", 90, 0, 3.916667}, {L"seek-vfr-reverse.mp4", 90, 0, 4},
 		{L"vfr-gte.mp4", 390, 0, 11.816667}, {L"vfr-lt.mp4", 390, 0, 12},
 		{L"vfr-idle-middle.mp4", 7320, 0, 240}, {L"vfr-single-gop.mp4", 1220, 0, 39.016667}
@@ -1368,6 +1377,8 @@ int wmain(int argc, wchar_t** argv)
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"cfr-open-gop48.mp4", 144},
+			// Composition offsets below zero in a version-0 table, as QuickTime writes them.
+			{L"cfr-negative-offsets.mp4", 120},
 			{L"seek-vfr.mp4", 90}, {L"seek-vfr-reverse.mp4", 90},
 			{L"vfr-gte.mp4", 390}, {L"vfr-lt.mp4", 390},
 			{L"vfr-idle-middle.mp4", 7320}, {L"vfr-single-gop.mp4", 1220}

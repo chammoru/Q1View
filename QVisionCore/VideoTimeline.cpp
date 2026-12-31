@@ -42,8 +42,10 @@ bool expand(FileReader& file, Box box, std::vector<int64_t>& pts, bool compositi
 	for (size_t pos = 0; pos < entries.size(); pos += 8) {
 		auto n = ReadBe32(entries.data() + pos);
 		if (!n || n > pts.size() - i) return false;
-		int64_t value = ReadBe32(entries.data() + pos + 4);
-		if (header[0]) value = static_cast<int32_t>(value);
+		// Like FFmpeg, take composition offsets as signed in version 0 too: QuickTime files use them so.
+		// A decode step that is negative as a signed number is a correction FFmpeg applies in its own way.
+		const int64_t value = static_cast<int32_t>(ReadBe32(entries.data() + pos + 4));
+		if (!composition && value < 0) return false;
 		while (n--) {
 			if (composition) pts[i++] += value;
 			else {
