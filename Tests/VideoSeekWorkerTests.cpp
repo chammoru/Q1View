@@ -689,6 +689,14 @@ void absoluteDuringBacklog()
 		const long after = r.cap.sets;
 		check(r.go(target + 1, target + 1, true) == target + 1 && r.cap.sets == after, "stepping continues from the absolute target", target);
 	}
+	// The walk is finished but its frame not taken yet: the absolute request starts at the position the walk ended on.
+	Rig r;
+	r.index(kGop60, 150);
+	check(r.go(59, -1, false) == 59, "seed position");
+	r.reqReady(135, 60, true);
+	const long sets = r.cap.sets, grabs = r.cap.grabs;
+	check(r.go(140, -1, false) == 140 && r.cap.sets == sets && r.cap.grabs == grabs + 5,
+		"a finished walk hands back the frame after its target", r.cap.sets - sets, r.cap.grabs - grabs);
 }
 
 // The rule above trusts seekStart() to describe what read() does. Compare them for every frame of a constant-rate file.
