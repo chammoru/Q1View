@@ -161,9 +161,11 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	frameTicks = double(pts[1] - pts[0]);
 	// Keep CFR sync points too: a direct set(index) can decode a whole
 	// GOP inside OpenCV without checking the worker's cancellation flag.
-	// Leading frames are counted only where a direct seek is known to follow them.
+	// Leading frames are counted only where a direct seek is known to follow them. A first
+	// presentation time below zero, possible without an edit list, makes every request earlier.
 	const int64_t step = pts[1] - pts[0];
-	const bool useLeads = constantRate && evenDecode && decodeStep == step && !hasSyncGroup(file, table);
+	const bool useLeads = constantRate && evenDecode && decodeStep == step && pts.front() >= 0 &&
+		!hasSyncGroup(file, table);
 	size_t k = 0;
 	for (long i = 0; i < count && k < sync.size(); ++i) {
 		if (pts[i] == sync[k].first) {
@@ -176,7 +178,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	// With no edit list FFmpeg compares decode times with a request that is later by the
 	// start delay. In a GOP shorter than the next sync sample's leading frames plus that
 	// delay, a seek from the leading-frame range would select that next sample instead.
-	const long delay = offset.size || pts.front() <= 0 ? 0 : long((pts.front() + step - 1) / step);
+	const int64_t delay = offset.size ? 0 : (pts.front() + step - 1) / step;
 	for (size_t n = 0; n + 1 < syncOrdinals.size(); ++n)
 		if (syncOrdinals[n + 1] - syncOrdinals[n] < syncLeads[n + 1] + delay) syncLeads[n] = 0;
 }
