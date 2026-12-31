@@ -103,8 +103,8 @@ bool hasSyncGroup(FileReader& file, Box table)
 constexpr int seekPreroll = 16;
 // Two times in ms that are no further apart than this belong to the same frame.
 constexpr double timeTolerance = 0.0001;
-// Duration of the last sample in decode order. Added to the last presentation time it gives the length in the
-// track header. With B-frames the stts entry of the last displayed frame is only the distance to the next decode.
+// Duration of the last sample in decode order, in ticks: how long the last displayed frame stays unless the edit
+// list says otherwise. With B-frames the stts entry of that frame itself is only the distance to the next decode.
 double lastDuration(FileReader& file, Box stts)
 {
 	unsigned char data[4];
@@ -113,18 +113,23 @@ double lastDuration(FileReader& file, Box stts)
 	return ReadBe32(data);
 }
 
+// Ticks per second in a movie or media header, 0 if it cannot be read.
+double timescale(FileReader& file, Box parent, const char* type)
+{
+	Box header;
+	unsigned char data[24];
+	return findBox(file, parent, type, header) && payload(file, header, data, 24) && data[0] <= 1 ?
+		ReadBe32(data + (data[0] ? 20 : 12)) : 0;
+}
+
 // Where the movie timeline starts inside a track, in seconds after the track's first sample: the part its
 // edit list skips (encoder priming) less the empty edit that delays it. Without an edit list, at the first sample.
 double movieStart(FileReader& file, Box root, Box track)
 {
 	Box movie, media, box;
 	unsigned char data[24];
-	auto timescale = [&](Box parent, const char* type) {
-		return findBox(file, parent, type, box) && payload(file, box, data, 24) && data[0] <= 1 ?
-			double(ReadBe32(data + (data[0] ? 20 : 12))) : 0.0;
-	};
 	if (!findBox(file, root, "moov", movie) || !findBox(file, track, "mdia", media)) return 0;
-	const double movieScale = timescale(movie, "mvhd"), scale = timescale(media, "mdhd");
+	const double movieScale = timescale(file, movie, "mvhd"), scale = timescale(file, media, "mdhd");
 	if (!movieScale || !scale || !findBox(file, track, "edts", box) || !findBox(file, box, "elst", box) ||
 		!payload(file, box, data, 8) || data[0] > 1) return 0;
 	const bool wide = data[0] != 0;
@@ -154,6 +159,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	Box root, movie, track, media, handler, table, timing, offset, edit, audio;
 	root.size = file.Size();
 	if (!findBox(file, root, "moov", movie) || findBox(file, movie, "mvex", edit)) return;
+	const double movieScale = timescale(file, movie, "mvhd");
 	unsigned char data[32];
 	bool found = false;
 	while (findBox(file, movie, "trak", track)) {
@@ -183,6 +189,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 		!findBox(file, table, "stts", timing)) return;
 	std::vector<int64_t> pts(count);
 	if (!expand(file, timing, pts, false)) return;
+	const double lastStep = lastDuration(file, timing), decodeLength = (pts.back() + lastStep) * 1000.0 / scale;
 	// Leading frames are counted in samples, which only equals decode time at an even decode rate.
 	const int64_t decodeStep = pts[1] - pts[0];
 	bool evenDecode = true;
@@ -192,15 +199,24 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	const auto sync = syncTimes(file, table, pts);
 	if (!std::is_sorted(pts.begin(), pts.end())) std::sort(pts.begin(), pts.end());
 	if (std::adjacent_find(pts.begin(), pts.end()) != pts.end()) return;
+	double editLength = 0;
 	if (offset.size) {
 		if (!payload(file, offset, data, 16)) return;
 		if (data[0] && !payload(file, offset, data, 24)) return;
 		const auto start = data[0] ? ReadBe64(data + 16) : ReadBe32(data + 12);
 		if (pts.front() < 0 || start != static_cast<uint64_t>(pts.front())) return;
+		if (movieScale) editLength = (data[0] ? ReadBe64(data + 8) : ReadBe32(data + 8)) * 1000.0 / movieScale;
 	}
 	milliseconds.reserve(count);
 	for (auto t : pts) milliseconds.push_back((t - pts.front()) * 1000.0 / scale);
-	lastMilliseconds = lastDuration(file, timing) * 1000.0 / scale;
+	lastMilliseconds = lastStep * 1000.0 / scale;
+	// With B-frames the last decode step belongs to a frame that is shown earlier. The edit says when the last
+	// displayed frame ends, but only to a tick of the movie timescale, so a step that agrees stays exact. An edit
+	// that just adds up the decode steps, as older FFmpeg versions wrote it, knows nothing about that frame.
+	const double editStay = editLength - milliseconds.back();
+	auto differs = [&](double a, double b) { return std::abs(a - b) * movieScale > 1000; };
+	if (editStay > 0 && differs(editStay, lastMilliseconds) && differs(editLength, decodeLength))
+		lastMilliseconds = editStay;
 	// An edit list starts the movie at the first frame. Without one, both tracks start at media time 0.
 	audioShift = (offset.size ? 0 : pts.front() / scale) + (audio.size ? movieStart(file, root, audio) : 0);
 	// Compare exact presentation ticks, not rounded milliseconds or DTS runs.

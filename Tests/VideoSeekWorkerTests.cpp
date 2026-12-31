@@ -824,11 +824,29 @@ void headerTimes()
 		sameTime(late.audioSeconds(1), priming + 0.3, "a delayed audio track runs behind the video by its delay");
 	}
 	openHeader(plain, "", "");
-	sameTime(plain.seconds(4), 0.62, "the length does not depend on an edit list");
+	sameTime(plain.seconds(4), 0.62, "without an edit list the last decode step gives the length");
 	sameTime(plain.audioSeconds(0), 0.04, "without edit lists the first frame is 40 ms into both tracks");
 	openHeader(other, "", "", 5);
 	check(!other.indexed() && other.count() == 0 && other.seconds(0) == -1 && other.ordinalAt(0) == -1,
 		"a file without an index has no times", other.count(), other.ordinalAt(0));
+
+	// How long the last displayed frame stays: the edit list knows, the last decode step (500 ms) is only a guess.
+	const struct { uint64_t edit; int offset; double length; const char* what; } lengths[] = {
+		{5000, 120, 5, "an edit longer than the decode steps gives the length"},
+		{130, 120, 0.13, "a shorter edit gives the length"},
+		{621, 120, 0.62, "an edit rounded to its own timescale does not replace the exact length"},
+		{100, 120, 0.62, "an edit that ends before the last frame begins gives no length"},
+		{0, 120, 0.62, "an edit without a duration gives no length"},
+		{470, 420, 0.47, "an edit gives the length when the last frame begins late"},
+		{620, 420, 0.92, "an edit that only adds up the decode steps gives no length"}
+	};
+	for (const auto& l : lengths) {
+		for (int version : {0, 1}) {
+			q1::VideoTimeline edited;
+			openHeader(edited, editList(version, { {l.edit, 40} }), "", 4, l.offset);
+			sameTime(edited.seconds(4), l.length, l.what);
+		}
+	}
 	q1::VideoTimeline early, backwards;
 	openHeader(early, "", "", 4, -20);
 	sameTime(early.seconds(1), 0.02, "a version-0 composition offset below zero shows its frame first");
