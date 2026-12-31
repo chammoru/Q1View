@@ -859,7 +859,8 @@ int CViewerView::RequestScene(long frame, bool play, bool relative)
 	auto* video = dynamic_cast<VidCapFrmSrc*>(doc->mFrmSrc);
 	if (!video) return doc->SeekScene(frame);
 	if (mIsPlaying) KillPlayTimerSafe();
-	if (frame != doc->mCurFrameID) mPausedSeconds = -1;
+	// A seek starts its frame from the beginning, also the frame that is already on screen (Home, the progress bar).
+	mPausedSeconds = -1;
 	if (!SetTimer(VideoSeekTimer, 10, nullptr)) return -1;
 	if (!video->startSeek(frame, relative, [window = m_hWnd] {
 		::PostMessage(window, WM_VIEWER_SEEK_READY, 0, 0);
@@ -872,6 +873,14 @@ int CViewerView::RequestScene(long frame, bool play, bool relative)
 	return frame;
 }
 
+// The last frame stays on screen for its own duration, so being on it is the end only when no time inside it is left.
+// Input without presentation times ends on its last frame, as before.
+bool CViewerView::PlaybackEnded(const CViewerDoc* pDoc) const
+{
+	if (pDoc->mCurFrameID < pDoc->mFrames - 1) return false;
+	return !pDoc->GetTimeline() || mPausedSeconds < 0 || mPausedSeconds >= pDoc->GetFrameSeconds(pDoc->mFrames);
+}
+
 void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 {
 	if (!pDoc->mFrmSrc || pDoc->mFrames <= 1) return;
@@ -881,7 +890,12 @@ void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 			return;
 		}
 		if (video->needsPosition(pDoc->mCurFrameID)) {
-			RequestScene(pDoc->mCurFrameID, true);
+			// Only the decoder is moved back to the frame on screen: the time reached inside that frame stays.
+			const double paused = mPausedSeconds;
+			if (RequestScene(pDoc->mCurFrameID, true) >= 0) {
+				mPausedSeconds = paused;
+				mPlayAfterSeek = !PlaybackEnded(pDoc);
+			}
 			return;
 		}
 		// Space can pause again before WM_PAINT. Reserve the queued seek
@@ -2385,7 +2399,7 @@ void CViewerView::ApplyPlaybackState(bool play)
 	}
 	if (play) {
 		if (!mIsPlaying) {
-			if (pDoc->mCurFrameID == pDoc->mFrames - 1 &&
+			if (PlaybackEnded(pDoc) &&
 					RequestScene(0, true) < 0) {
 				return;
 			}
@@ -2592,7 +2606,7 @@ void CViewerView::OnKeyDown(UINT nChar, UINT nRepCnt, UINT nFlags)
 		if (PendingVideoFrame() >= 0) {
 			mPlayAfterSeek = !mPlayAfterSeek;
 		} else if (!mIsPlaying) {
-			if (pDoc->mCurFrameID == pDoc->mFrames - 1) {
+			if (PlaybackEnded(pDoc)) {
 				int ret = RequestScene(0, true);
 				if (ret < 0)
 					break;
@@ -2750,7 +2764,7 @@ void CViewerView::CompleteVideoSeek()
 		if (ok) UpdateWindow();
 		return;
 	}
-	if (play && (ok || target != doc->mCurFrameID) && doc->mCurFrameID < doc->mFrames - 1)
+	if (play && (ok || target != doc->mCurFrameID) && !PlaybackEnded(doc))
 		SetPlayTimer(doc);
 }
 

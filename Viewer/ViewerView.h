@@ -223,6 +223,7 @@ public:
 	void DrawMuteButton(CDC *pDC, const CRect &rect);
 	void ToggleMute();
 	void SetPlayTimer(CViewerDoc* pDoc);
+	bool PlaybackEnded(const CViewerDoc* pDoc) const;
 	void KillPlayTimer();
 	void KillPlayTimerSafe();
 	void PrintPlaySpeed(double fps);
