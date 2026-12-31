@@ -143,7 +143,8 @@ void AudioPlayer::Play(double startTimeSec)
     if (mSourceVoice)
         mSourceVoice->FlushSourceBuffers();
 
-    if (!SeekReader(startTimeSec))
+    mSilenceSec = startTimeSec < 0.0 ? -startTimeSec : 0.0;
+    if (!SeekReader(startTimeSec + mSilenceSec))
         return;
 
     mBufIdx      = 0;
@@ -179,6 +180,23 @@ void AudioPlayer::FeedLoop()
             if (!mFeedRunning)
                 goto done;
             Sleep(1);
+        }
+
+        // Queue silence in pieces like any other buffer, so Pause() stays prompt.
+        if (mSilenceSec > 0.0) {
+            const double seconds = mSilenceSec < 0.1 ? mSilenceSec : 0.1;
+            mSilenceSec -= seconds;
+            auto& slot = mBufs[mBufIdx % kBufCount];
+            slot.assign(static_cast<size_t>(seconds * mWfx.nSamplesPerSec) * mWfx.nBlockAlign,
+                mWfx.wBitsPerSample == 8 ? 0x80 : 0);
+            if (slot.empty())
+                continue;
+            XAUDIO2_BUFFER xb = {};
+            xb.AudioBytes = static_cast<UINT32>(slot.size());
+            xb.pAudioData = slot.data();
+            mSourceVoice->SubmitSourceBuffer(&xb);
+            mBufIdx = (mBufIdx + 1) % kBufCount;
+            continue;
         }
 
         DWORD flags = 0;

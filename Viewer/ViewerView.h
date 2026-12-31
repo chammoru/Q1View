@@ -20,6 +20,7 @@ class DxgiPresenter;
 #include <QViewerCmn.h>
 #include "Q1UiFontWin.h"
 #include "Q1UiMenuWin.h"
+#include "PlaybackClock.h"
 
 #include <opencv2/core/core.hpp>
 #include <opencv2/highgui/highgui.hpp>
@@ -163,7 +164,9 @@ public:
 	UINT mTimerID;
 	LARGE_INTEGER mPlaybackClockFrequency;
 	LARGE_INTEGER mPlaybackStartCounter;
-	long mPlaybackStartFrameID;
+	q1::PlaybackClock mPlaybackClock;
+	// Presentation time at the last pause, -1 after a seek.
+	double mPausedSeconds = -1;
 	long mDroppedFrameCount;
 	long mTracePaintCount;
 	LONGLONG mTraceRenderTicks;
@@ -220,6 +223,7 @@ public:
 	void DrawMuteButton(CDC *pDC, const CRect &rect);
 	void ToggleMute();
 	void SetPlayTimer(CViewerDoc* pDoc);
+	bool PlaybackEnded(const CViewerDoc* pDoc) const;
 	void KillPlayTimer();
 	void KillPlayTimerSafe();
 	void PrintPlaySpeed(double fps);
@@ -273,7 +277,7 @@ private:
 	void ApplyViewState(float zoom, float xOff, float yOff);
 	void ApplyPlaybackState(bool play);
 	double GetEffectivePlaybackFps(const CViewerDoc* pDoc) const;
-	long GetDuePlaybackFrameID(const CViewerDoc* pDoc) const;
+	double GetPlaybackElapsedSeconds() const;
 	void SetDstSize();
 	void _ScaleRgb(BYTE *src, BYTE *dst, int sDst,
 		q1::ImageScalingFilter filter, bool directResize, q1::GridInfo &gi);

@@ -80,6 +80,7 @@ public:
 		pDoc->mFps = mVidCap.get(cv::CAP_PROP_FPS);
 		pDoc->mHasTimingFps = pDoc->mFps > 0.0 && std::isfinite(pDoc->mFps);
 		pDoc->mTimeline = &mTimeline;
+		pDoc->mSourceFps = pDoc->mHasTimingFps ? pDoc->mFps : VIEWER_DEF_FPS;
 	}
 
 	q1::VideoSeekWorker seek;

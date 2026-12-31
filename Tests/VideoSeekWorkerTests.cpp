@@ -1,3 +1,4 @@
+#include "PlaybackClock.h"
 #include "VideoSeekWorker.h"
 
 #include <algorithm>
@@ -894,6 +895,92 @@ void fixtureTimes()
 	check(!other.indexed() && other.seconds(0) == -1 && other.ordinalAt(1) == -1, "a file that is no MP4 has no times");
 }
 
+// ---- playback schedule ----------------------------------------------------
+
+void due(const q1::PlaybackClock& clock, double elapsed, long expected, const char* what)
+{
+	check(clock.due(elapsed) == expected, what, clock.due(elapsed), expected);
+}
+
+// Input without presentation times: exactly the evenly spaced schedule it always had.
+void evenSchedule()
+{
+	q1::PlaybackClock clock;
+	clock.rate = 25;
+	clock.start(10, 3.0);
+	due(clock, 0, 10, "even: the first frame is on screen at once");
+	due(clock, 0.0399, 10, "even: the next frame is not due early");
+	due(clock, 0.0401, 11, "even: one frame every 40 ms");
+	due(clock, 100, 2510, "even: the schedule has no end of its own");
+	clock.rate = 50;
+	due(clock, 0.0401, 12, "even: twice the rate");
+}
+
+void timelineSchedule()
+{
+	q1::VideoTimeline idle, constant;
+	idle.open(L"Tests/fixtures/vfr-idle-middle.mp4", 7320); // 60 s at 60 Hz, 2 min at 1 Hz, 1 min at 60 Hz
+	constant.open(L"Tests/fixtures/cfr-gop.mp4", 150);
+	if (!idle.indexed() || !constant.indexed()) { check(false, "schedule fixtures are indexed"); return; }
+	const double frame = 1 / 60.0;
+	q1::PlaybackClock clock;
+	clock.timeline = &idle;
+	clock.rate = 1;
+
+	clock.start(0);
+	due(clock, 0, 0, "the first frame is on screen at once");
+	due(clock, 10, 600, "60 Hz part runs at 60 Hz");
+	due(clock, 60.9, 3600, "a frame of the 1 Hz part stays for its second");
+	due(clock, 61.1, 3601, "the next one follows after it");
+	due(clock, 180.267, 3736, "frame 3736 is due after 3 minutes");
+	due(clock, 239.99, 7319, "the last frame stays for its own duration");
+	due(clock, 240.01, LONG_MAX, "after it the end marker is due");
+
+	// Seeks and drops: the schedule depends on the start and the clock, never on what was shown.
+	clock.start(3718);
+	due(clock, 0.99, 3718, "after a seek into the 1 Hz part the frame stays for its second");
+	due(clock, 2 + 10.5 * frame, 3730, "back in the 60 Hz part frames speed up again");
+	due(clock, 2 + 40.5 * frame, 3760, "a late caller is told the newest due frame and drops the others");
+
+	// Pause and resume inside a frame that lasts a second.
+	clock.start(3600);
+	const double paused = clock.seconds(0.7);
+	sameTime(paused, 60.7, "position at the pause");
+	clock.start(3600, paused);
+	due(clock, 0.29, 3600, "resume waits for the rest of the second");
+	due(clock, 0.31, 3601, "and not for a whole one");
+	clock.start(3600, 62.5);
+	due(clock, 0, 3601, "a frame that was still on screen after its time has nothing left");
+	due(clock, 0.99, 3601, "and playback goes on from its end");
+	clock.start(3601, paused);
+	sameTime(clock.seconds(0), 61, "a frame that did not contain the pause starts at its beginning");
+	clock.start(0, -1);
+	due(clock, 0.9 * frame, 0, "no pause position: from the beginning");
+
+	// Rate changes restart the clock at the frame on screen.
+	clock.rate = 2;
+	clock.start(3600);
+	due(clock, 0.49, 3600, "double speed: half a second per frame of the 1 Hz part");
+	due(clock, 0.51, 3601, "double speed: next frame");
+	sameTime(clock.seconds(10), 80, "double speed covers 20 s in 10 s");
+	clock.rate = 0.5;
+	clock.start(0);
+	due(clock, 1.01, 30, "half speed: 30 frames per second in the 60 Hz part");
+
+	// A constant rate gives the schedule it always had.
+	q1::PlaybackClock even, timed;
+	even.rate = 30;
+	timed.timeline = &constant;
+	timed.rate = 1;
+	long different = 0;
+	for (long start : {0L, 7L, 149L}) {
+		even.start(start);
+		timed.start(start);
+		for (double t = 0.0005; start + t * 30 < 150; t += 0.001) if (even.due(t) != timed.due(t)) ++different;
+	}
+	check(different == 0, "constant rate: same schedule as frame / fps", different);
+}
+
 // ---- real files -----------------------------------------------------------
 
 struct CountingCapture : cv::VideoCapture {
@@ -1373,6 +1460,7 @@ int wmain(int argc, wchar_t** argv)
 	relativeCoalescing();
 	walkLimits();
 	headerTimes();
+	evenSchedule();
 	if (failed) return 1;
 	absoluteDuringWalk();
 	readyNotTaken();
@@ -1392,6 +1480,7 @@ int wmain(int argc, wchar_t** argv)
 		seekStarts();
 		for (unsigned seed = 1; seed <= 50; ++seed) fuzz(seed, 400, true);
 		fixtureTimes();
+		timelineSchedule();
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"cfr-open-gop48.mp4", 144},
