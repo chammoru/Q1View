@@ -259,16 +259,21 @@ void notificationOutsideLock()
 	std::promise<void> entered, release;
 	const auto resume = release.get_future().share();
 	r.cap.testOwns = false;
+	// The callback stays inside until the test lets it go. If it gave up by itself, a worker that
+	// notifies under its lock could unblock take() just before the wait below expires and pass.
 	check(r.worker.request(r.cap, r.timeline, 100, r.cap.count, -1, false,
-		[&entered, resume] { entered.set_value(); resume.wait_for(kHang); }), "request with a slow callback accepted");
+		[&entered, resume] { entered.set_value(); resume.wait(); }), "request with a blocking callback accepted");
 	if (entered.get_future().wait_for(kHang) != std::future_status::ready) hang("waiting for the ready callback");
 	// The callback is still running. Another thread must be able to use the worker meanwhile.
 	std::promise<long> taken;
 	auto result = taken.get_future();
 	std::thread reader([&] { cv::Mat m; taken.set_value(r.worker.take(m) ? idOf(m) : -1); });
-	check(result.wait_for(kHang) == std::future_status::ready, "ready callback runs with the worker lock released");
+	// Decided while the callback is still held: take() finishes only if the lock is free.
+	const bool unlocked = result.wait_for(kHang) == std::future_status::ready;
 	release.set_value();
+	if (!unlocked && result.wait_for(kHang) != std::future_status::ready) hang("waiting for take() after the ready callback returned");
 	reader.join();
+	check(unlocked, "ready callback runs with the worker lock released");
 	check(result.get() == 100, "result is in the mailbox when the callback runs");
 	r.cap.testOwns = true;
 }
