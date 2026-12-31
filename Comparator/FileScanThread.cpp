@@ -131,7 +131,8 @@ bool FileScanThread::threadLoop()
 					setPairError(t, _T("Error: frame decode failed")); continue;
 				}
 				FrmCmpInfo result;
-				mStrategies[t-1]->DiffNMetrics(&mScanInfo[0], &mScanInfo[t], result.mMetrics, result.diffRLC);
+				mStrategies[t-1]->DiffNMetrics(&mScanInfo[0], &mScanInfo[t], result.mMetrics, result.diffRLC,
+					[this] { return exitPending(); });
 				if (exitPending()) return false;
 				result.mParseDone = true;
 				SMutex::Autolock lock(mFrmCmpInfoLock);
@@ -207,7 +208,8 @@ void FileScanThread::MeasureCurrent(const CurrentComparisonRequest& req, int t)
 			strategy->CalMetrics(a, b, req.metric, result.full);
 			result.full.Replace(_T("inf"), _T("\x221e"));
 			FrmCmpInfo channels;
-			strategy->DiffNMetrics(a, b, channels.mMetrics, channels.diffRLC);
+			strategy->DiffNMetrics(a, b, channels.mMetrics, channels.diffRLC, [this] { return exitPending(); });
+			if (exitPending()) return;
 			const auto labels = strategy->GetPlaneLabels();
 			for (int p = 0; p < 3; ++p) {
 				CString value;

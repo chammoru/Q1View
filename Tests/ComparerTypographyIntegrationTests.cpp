@@ -196,6 +196,50 @@ void CheckCurrentRequestIsolation(CComparatorDoc* doc) {
 		"a snapshot still referenced outside its finished request is not offered for reuse");
 }
 
+// Asks the worker to stop while it is comparing a frame.
+class StopDuringMetricStrategy : public RgbFrmCmpStrategy {
+public:
+	FileScanThread* worker=nullptr;
+	mutable bool reached=false;
+	void DiffNMetrics(SQPane* a,SQPane* b,double metrics[METRIC_COUNT][QPLANES],list<RLC> rlc[QPLANES],
+		const std::function<bool()>& cancelled) const override {
+		const bool before=cancelled();
+		worker->requestExit();
+		reached=!before && cancelled();
+	}
+};
+
+void CheckMetricCancellation(CComparatorDoc* doc) {
+	{
+		FileScanThread worker(doc);
+		StopDuringMetricStrategy stopping; stopping.Setup(doc->mW,doc->mH); stopping.worker=&worker;
+		auto request=TestCurrentRequest(doc,1,2); request->strategies[0]=&stopping;
+		PairCurrentResult result;
+		worker.queueCurrent(request); worker.threadLoop();
+		Check(stopping.reached && !worker.copyCurrent(1,1,result),"a stop reaches a frame comparison in progress and its result is dropped");
+	}
+	// Every plane is a place to stop, and offering to stop does not change what is measured.
+	for (int target:{1,2}) {
+		constexpr double untouched=-1000;
+		const auto measure=[&](int planes) {
+			std::vector<double> values(METRIC_COUNT*QPLANES,untouched);
+			std::list<RLC> lines[QPLANES];
+			doc->PairStrategy(target)->DiffNMetrics(doc->mPane,doc->mPane+target,
+				reinterpret_cast<double(*)[QPLANES]>(values.data()),lines,[&] { return planes--<=0; });
+			return values;
+		};
+		const auto all=measure(METRIC_COUNT*QPLANES);
+		bool exact=true;
+		int measured=0;
+		for (int metric:{METRIC_PSNR_IDX,METRIC_SSIM_IDX}) for (int plane=0;plane<QPLANES;++plane) {
+			auto expected=all;
+			std::fill(expected.begin()+metric*QPLANES+plane,expected.end(),untouched);
+			exact=exact && all[metric*QPLANES+plane]!=untouched && measure(measured++)==expected;
+		}
+		Check(exact,"a frame comparison stops before the next plane and keeps the planes it has measured");
+	}
+}
+
 // Lets |skip| LPIPS inferences run and holds the next one right before it starts until a stop reaches it, so that the
 // checks below do not depend on timing. The time limits only end a failing run.
 struct HeldInference {
@@ -1160,6 +1204,7 @@ int RunComparerTypographyTests() {
 				CString direct; doc->PairStrategy(target)->CalMetrics(doc->mPane,doc->mPane+target,0,direct); direct.Replace(_T("inf"),_T("\x221e"));
 				Check(doc->mPairResults[target-1].full==direct,"mixed-mode background current result equals direct native strategy result");
 			}
+			CheckMetricCancellation(doc);
 			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{
