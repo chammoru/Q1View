@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+### Changed
+
+- Windows Viewer and Comparator: reduce delays when switching files, seeking again, or closing the app during a long seek in indexed constant-frame-rate videos.
+
 ---
 
 ## [2.8.9] — 2026-12-31
