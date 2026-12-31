@@ -193,7 +193,6 @@ CViewerView::CViewerView()
 , mStaticScaleClientH(0)
 , mIsPlaying(false)
 , mTimerID(0)
-, mPlaybackStartFrameID(0)
 , mDroppedFrameCount(0)
 , mTracePaintCount(0)
 , mTraceRenderTicks(0)
@@ -530,6 +529,7 @@ void CViewerView::Initialize(int nFrame, size_t rgbStride, int w, int h, bool pr
 	mYDst = q1::DeterminDestPos(mHCanvas, mHDst, mYOff, mN);
 
 	memset(&mStableRgbBufferInfo, 0, sizeof(BufferInfo));
+	mPausedSeconds = -1;
 
 	BITMAPINFO *pBmi = &mBmi;
 	BITMAPINFOHEADER &bmiHeader = pBmi->bmiHeader;
@@ -780,8 +780,7 @@ LRESULT CViewerView::OnPlayTimer(WPARAM wParam, LPARAM lParam)
 	if (!mIsPlaying)
 		return 0;
 
-	CViewerDoc* pDoc = GetDocument();
-	long dueFrameID = GetDuePlaybackFrameID(pDoc);
+	long dueFrameID = mPlaybackClock.due(GetPlaybackElapsedSeconds());
 	BufferInfo latest = {0, };
 	bool hasLatest = mNewRgbBufferInfoQ->try_pop(latest);
 	long candidateFrameID = mStableRgbBufferInfo.ID;
@@ -836,15 +835,13 @@ double CViewerView::GetEffectivePlaybackFps(const CViewerDoc* pDoc) const
 	return fps > 0.0 ? fps : VIEWER_DEF_FPS;
 }
 
-long CViewerView::GetDuePlaybackFrameID(const CViewerDoc* pDoc) const
+double CViewerView::GetPlaybackElapsedSeconds() const
 {
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
 
-	double elapsedSeconds = (now.QuadPart - mPlaybackStartCounter.QuadPart) /
+	return (now.QuadPart - mPlaybackStartCounter.QuadPart) /
 		static_cast<double>(mPlaybackClockFrequency.QuadPart);
-	return mPlaybackStartFrameID +
-		static_cast<long>(elapsedSeconds * GetEffectivePlaybackFps(pDoc));
 }
 
 static constexpr UINT_PTR VideoSeekTimer = 0x51A3;
@@ -862,6 +859,7 @@ int CViewerView::RequestScene(long frame, bool play, bool relative)
 	auto* video = dynamic_cast<VidCapFrmSrc*>(doc->mFrmSrc);
 	if (!video) return doc->SeekScene(frame);
 	if (mIsPlaying) KillPlayTimerSafe();
+	if (frame != doc->mCurFrameID) mPausedSeconds = -1;
 	if (!SetTimer(VideoSeekTimer, 10, nullptr)) return -1;
 	if (!video->startSeek(frame, relative, [window = m_hWnd] {
 		::PostMessage(window, WM_VIEWER_SEEK_READY, 0, 0);
@@ -919,7 +917,10 @@ void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 	mIsPlaying = true;
 	mPreKeyFrameStamp = 0;
 	mPlayFrameCount = 0;
-	mPlaybackStartFrameID = pDoc->mCurFrameID;
+	mPlaybackClock.timeline = pDoc->GetTimeline();
+	// The FPS menu sets the speed: an indexed video keeps the rhythm of its own timestamps at any speed.
+	mPlaybackClock.rate = GetEffectivePlaybackFps(pDoc) / (mPlaybackClock.timeline ? pDoc->mSourceFps : 1.0);
+	mPlaybackClock.start(pDoc->mCurFrameID, mPausedSeconds);
 	mDroppedFrameCount = 0;
 	mTracePaintCount = 0;
 	mTraceRenderTicks = 0;
@@ -1007,6 +1008,7 @@ void CViewerView::KillPlayTimer()
 		}
 	}
 
+	mPausedSeconds = mPlaybackClock.seconds(GetPlaybackElapsedSeconds());
 	mAudioPlayer.Pause();
 	mIsPlaying = false;
 	timeKillEvent(mTimerID);
@@ -1407,7 +1409,7 @@ void CViewerView::OnDraw(CDC *pDC)
 	auto finishVideo = [&] {
 		if (!pDoc->mFrmSrc || !pDoc->mFrmSrc->isVideo()) return;
 		// After a timestamp seek only the pixels, not the running index, identify EOF.
-		const long count = mPlaybackStartFrameID == 0 ?
+		const long count = mPlaybackClock.startFrame == 0 ?
 			min(pDoc->mFrames, mStableRgbBufferInfo.ID + 1L) : pDoc->mFrames;
 		if (!pDoc->mFrmSrc->EndPlayback(count)) return;
 		pDoc->mFrames = count;

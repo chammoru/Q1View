@@ -100,6 +100,8 @@ public:
 	bool mHasTimingFps;
 	// Index of the open video, owned by its source; nullptr for any other input.
 	const q1::VideoTimeline *mTimeline;
+	// Frame rate that the video itself reports: mFps until the FPS menu overrides it.
+	double mSourceFps;
 
 	// Active color-space conversion settings.
 	QIMAGE_CS mColorSpace;

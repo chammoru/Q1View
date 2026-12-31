@@ -1918,13 +1918,29 @@ struct GalleryIntegrationTests {
             Require(doc->mCurFrameID == 3662, "step forward inside idle GOP");
             for (int pass = 0; pass < 2; ++pass) {
                 const long before = doc->mCurFrameID;
+                const double seconds = doc->GetFrameSeconds(before);
+                Require(std::abs(seconds - (before - 3540)) < .001, "one second per frame in the idle part");
                 view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Await([&] { return view->mIsPlaying; }, "play inside idle GOP");
                 Pump(.25);
-                Require(view->mIsPlaying && doc->mCurFrameID > before, "play inside idle GOP");
+                Require(doc->mCurFrameID == before, "idle frame stays on screen for its second");
                 view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
                 Pump(.1);
                 Require(!view->mIsPlaying, "pause inside idle GOP");
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Await([&] { return view->mIsPlaying; }, "resume inside idle GOP");
+                Require(view->mPlaybackClock.startSeconds >= seconds + .25, "resume where the idle frame was paused");
+                Await([&] { return doc->mCurFrameID == before + 1; }, "next idle frame follows");
+                view->SendMessage(WM_KEYDOWN, VK_SPACE, 0);
+                Pump(.1);
+                Require(!view->mIsPlaying, "pause after an idle frame");
             }
+            doc->mFps *= 2;
+            view->SetPlayTimer(doc);
+            Await([&] { return view->mIsPlaying; }, "play at double speed");
+            Require(view->mPlaybackClock.rate == 2 && std::abs(doc->GetFrameSeconds(3736) - 180.2667) < .001,
+                "FPS override changes the speed, not the times");
+            view->KillPlayTimerSafe();
             view->RequestScene(3700, true);
             doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\audio-first-vfr.mp4"));
             Pump(.15);
