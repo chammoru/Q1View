@@ -28,6 +28,8 @@ public:
 private:
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;
+	std::vector<long> syncLeads; // leading frames of each syncOrdinals entry
+	double frameTicks = 0; // ticks per frame at a constant rate
 	bool constantRate = false;
 };
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count, const SeekCancelled& cancelled = {});
