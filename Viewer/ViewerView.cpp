@@ -946,6 +946,8 @@ void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 		return;
 	}
 
+	if (mPlaybackClock.timeline)
+		startSec = mPlaybackClock.timeline->audioSeconds(mPlaybackClock.startSeconds);
 	if (audioReady)
 		mAudioPlayer.Play(startSec);
 }

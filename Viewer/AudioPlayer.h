@@ -26,8 +26,9 @@ public:
     void Close();
     bool IsOpen() const { return mHasAudio; }
 
-    // Start (or restart) playback from |startTimeSec|. Stops any in-progress
-    // playback first.
+    // Start (or restart) playback from |startTimeSec|, counted from the first
+    // sample of the track. Stops any in-progress playback first. A negative
+    // time starts with that much silence: the track begins later.
     void Play(double startTimeSec);
     // Pause playback. Call Play() to resume from a new position.
     void Pause();
@@ -62,4 +63,5 @@ private:
     static constexpr int kBufCount = 4;
     std::array<std::vector<BYTE>, kBufCount> mBufs;
     int mBufIdx = 0;
+    double mSilenceSec = 0; // still to play before the first sample
 };
