@@ -63,6 +63,7 @@ enum LoadLayout {
 class FrmSrc;
 class ImageProcessor;
 class FileChangeNotiThread;
+namespace q1 { class VideoTimeline; }
 
 class CViewerDoc : public CDocument
 {
@@ -97,6 +98,8 @@ public:
 	SSafeCQ<BufferInfo> *mBufferQueue;
 	double mFps;
 	bool mHasTimingFps;
+	// Index of the open video, owned by its source; nullptr for any other input.
+	const q1::VideoTimeline *mTimeline;
 
 	// Active color-space conversion settings.
 	QIMAGE_CS mColorSpace;
@@ -138,6 +141,10 @@ public:
 	void CloseMediaForRecycle();
 	void UpdateMenu();
 	void Rotate90();
+	// Presentation times of the open video, or nullptr if it has none.
+	const q1::VideoTimeline *GetTimeline() const;
+	// Time of a frame in seconds, negative if unknown. Frame mFrames is the end of the last one.
+	double GetFrameSeconds(long frameID) const;
 
 // Overrides
 public:
