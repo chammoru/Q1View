@@ -43,6 +43,12 @@ LpipsScanThread::~LpipsScanThread()
 	requestExitAndWait();
 }
 
+void LpipsScanThread::requestExit()
+{
+	SThread::requestExit();
+	m_cancelToken.cancel();
+}
+
 bool LpipsScanThread::threadLoop()
 {
 	try {
@@ -134,8 +140,9 @@ bool LpipsScanThread::threadLoop()
 				if (!decoded[0] || !decoded[t]) {
 					m_baseScanner->setPairError(t, _T("Error: frame decode failed"), m_metricIdx); continue;
 				}
-				double dist = LpipsEngine::getInstance().distance(scanInfo[0].rgbBuf, scanInfo[t].rgbBuf, m_w, m_h, ROUNDUP_DWORD(m_w) * QIMG_DST_RGB_BYTES);
-				if (!m_baseScanner->setLazyMetric(frameID, m_metricIdx, dist, m_generation[t-1], t))
+				double dist = LpipsEngine::getInstance().distance(scanInfo[0].rgbBuf, scanInfo[t].rgbBuf, m_w, m_h, ROUNDUP_DWORD(m_w) * QIMG_DST_RGB_BYTES, &m_cancelToken);
+				// A score that was finished before the stop is kept; a cancelled inference is not an error.
+				if (!m_baseScanner->setLazyMetric(frameID, m_metricIdx, dist, m_generation[t-1], t) && !exitPending())
 					m_baseScanner->setPairError(t, _T("Error: inference failed"), m_metricIdx);
 			}
 		}

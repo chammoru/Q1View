@@ -4,6 +4,35 @@
 #include <mutex>
 #include <vector>
 #include <string>
+#ifdef Q1VIEW_COMPARER_TESTS
+#include <functional>
+#endif
+
+// Lets another thread end a worker's inferences early. cancel() never waits for
+// an inference: the one in flight stops at its next operator, and a call that has
+// not started yet returns without running. A token stays cancelled, so every run
+// of a worker takes a new one and a stop can never reach a later inference.
+class LpipsCancelToken
+{
+public:
+	void cancel();
+	bool cancelled() const;
+
+private:
+	friend class LpipsEngine;
+
+	mutable std::mutex m_mutex; // Guards the members below; never held during an inference.
+	bool m_cancelled = false;
+#ifdef _WIN64
+	// Publishes the options of the run about to start. Returns false, and the run
+	// must not start, when the token is already cancelled.
+	bool beginRun(const struct OrtApi* ortApi, struct OrtRunOptions* runOptions);
+	void endRun();
+
+	const struct OrtApi* m_ortApi = nullptr;
+	struct OrtRunOptions* m_runOptions = nullptr;
+#endif
+};
 
 class LpipsEngine
 {
@@ -26,7 +55,15 @@ public:
 
 	// Computes LPIPS distance between two RGB888 frames.
 	// rgbA and rgbB are assumed to have the same dimensions.
-	double distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride);
+	// Returns NaN on failure and when |cancelToken| ended the call, so a caller that
+	// was asked to stop must not report NaN as an error.
+	double distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride,
+		LpipsCancelToken* cancelToken = nullptr);
+
+#ifdef Q1VIEW_COMPARER_TESTS
+	// Runs on the calling worker when its inference can be cancelled and is about to start.
+	std::function<void(const LpipsCancelToken*)> runProbe;
+#endif
 
 private:
 	LpipsEngine();

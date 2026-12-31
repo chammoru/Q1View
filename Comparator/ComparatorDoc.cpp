@@ -1013,8 +1013,9 @@ bool CComparatorDoc::IsLpipsScanRunning() const
 
 void CComparatorDoc::StopScanThreads()
 {
-	// Signal both before waiting so the base scan can stop while LPIPS finishes
-	// its current inference. Keep the base scanner alive until LPIPS exits.
+	// Signal both before waiting: a request also ends an LPIPS inference in flight,
+	// and either thread may be waiting for the other's inference to finish. Keep the
+	// base scanner alive until LPIPS exits.
 	if (mLpipsScanThread) mLpipsScanThread->requestExit();
 	mFileScanThread->requestExit();
 	if (mLpipsScanThread) {

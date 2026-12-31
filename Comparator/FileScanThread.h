@@ -8,6 +8,7 @@
 #include "ComparatorDoc.h"
 #include "FrmCmpInfo.h"
 #include "ComparisonResults.h"
+#include "LpipsEngine.h"
 
 using namespace std;
 
@@ -32,6 +33,8 @@ class FileScanThread : public SThread
 	int mNextCurrentTarget = 0;
 	bool mLiveRunning = false;
 	PairCurrentResult mLive[3];
+	// Ends an LPIPS current-frame measurement. A cancelled token cannot be used again: every run gets a new one.
+	std::unique_ptr<LpipsCancelToken> mCancelToken = std::make_unique<LpipsCancelToken>();
 	void MeasureCurrent(const CurrentComparisonRequest& request, int target);
 	void Accumulate(int target, int frame, int metric);
 	void FailAnalysis(const CString& error);
@@ -42,6 +45,7 @@ public:
 	virtual ~FileScanThread(void);
 	virtual SmpError readyToRun();
 	virtual bool threadLoop();
+	virtual void requestExit();
 	void setup(unsigned changedSlots = 0xf);
 	void deinit();
 	bool isFrameParsed(int frameID, int target = 1) const;

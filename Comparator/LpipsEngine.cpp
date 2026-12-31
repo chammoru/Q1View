@@ -13,6 +13,44 @@
 #include <opencv2/opencv.hpp>
 #endif
 
+void LpipsCancelToken::cancel()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	m_cancelled = true;
+#ifdef _WIN64
+	if (m_runOptions) {
+		if (OrtStatus* status = m_ortApi->RunOptionsSetTerminate(m_runOptions))
+			m_ortApi->ReleaseStatus(status);
+	}
+#endif
+}
+
+bool LpipsCancelToken::cancelled() const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return m_cancelled;
+}
+
+#ifdef _WIN64
+bool LpipsCancelToken::beginRun(const OrtApi* ortApi, OrtRunOptions* runOptions)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	if (m_cancelled)
+		return false;
+	// From here on cancel() reaches the run even if Run() has not been entered yet:
+	// it checks the terminate flag before its first operator.
+	m_ortApi = ortApi;
+	m_runOptions = runOptions;
+	return true;
+}
+
+void LpipsCancelToken::endRun()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	m_runOptions = nullptr;
+}
+#endif
+
 LpipsEngine& LpipsEngine::getInstance()
 {
 	static LpipsEngine instance;
@@ -186,13 +224,17 @@ static void PreprocessImage(const unsigned char* bgr, int w, int h, int stride, 
 	memcpy(outNCHW.data() + 2 * planeSize, channels[2].data, planeSize * sizeof(float));
 }
 
-double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride)
+double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride,
+	LpipsCancelToken* cancelToken)
 {
 	// Hold the lock across the whole inference so a concurrent backbone switch in
 	// init() cannot release m_session while Run() is using it.
 	std::lock_guard<std::mutex> lock(m_mutex);
 
 	if (!m_available.load() || !m_session || !rgbA || !rgbB || w<=0 || h<=0)
+		return std::numeric_limits<double>::quiet_NaN();
+	// The stop may have come while another worker's inference held the lock.
+	if (cancelToken && cancelToken->cancelled())
 		return std::numeric_limits<double>::quiet_NaN();
 
 	int targetW = 0, targetH = 0;
@@ -220,8 +262,20 @@ double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgb
 	const char* outputNames[] = { "dist" };
 	OrtValue* outputTensor = nullptr;
 
-	OrtStatus* status = m_ortApi->Run(m_session, nullptr, inputNames, (const OrtValue* const*)inputTensors, 2, outputNames, 1, &outputTensor);
-	
+	// The run options live only for this run, under the engine lock, so the token
+	// never refers to a released object or to an unloaded runtime.
+	OrtRunOptions* runOptions = nullptr;
+	OrtStatus* status = cancelToken ? m_ortApi->CreateRunOptions(&runOptions) : nullptr;
+	if (!status && (!cancelToken || cancelToken->beginRun(m_ortApi, runOptions)))
+	{
+#ifdef Q1VIEW_COMPARER_TESTS
+		if (cancelToken && runProbe) runProbe(cancelToken);
+#endif
+		status = m_ortApi->Run(m_session, runOptions, inputNames, (const OrtValue* const*)inputTensors, 2, outputNames, 1, &outputTensor);
+		if (cancelToken) cancelToken->endRun();
+	}
+	if (runOptions) m_ortApi->ReleaseRunOptions(runOptions);
+
 	double dist = std::numeric_limits<double>::quiet_NaN();
 	if (!status && outputTensor)
 	{
@@ -233,10 +287,13 @@ double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgb
 	}
 
 	if (status) {
-		const char* msg = m_ortApi->GetErrorMessage(status);
-		char err[512];
-		snprintf(err, sizeof(err), "ONNX Run failed: %s\n", msg ? msg : "Unknown");
-		OutputDebugStringA(err);
+		// A cancelled run also ends with an error status, but it is not a failure.
+		if (!cancelToken || !cancelToken->cancelled()) {
+			const char* msg = m_ortApi->GetErrorMessage(status);
+			char err[512];
+			snprintf(err, sizeof(err), "ONNX Run failed: %s\n", msg ? msg : "Unknown");
+			OutputDebugStringA(err);
+		}
 		m_ortApi->ReleaseStatus(status);
 	}
 	if (outputTensor) m_ortApi->ReleaseValue(outputTensor);
@@ -248,5 +305,5 @@ double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgb
 #else
 LpipsEngine::~LpipsEngine() {}
 bool LpipsEngine::init(const std::wstring& modelPath, const std::string& backendId) { return false; }
-double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride) { return std::numeric_limits<double>::quiet_NaN(); }
+double LpipsEngine::distance(const unsigned char* rgbA, const unsigned char* rgbB, int w, int h, int stride, LpipsCancelToken* cancelToken) { return std::numeric_limits<double>::quiet_NaN(); }
 #endif

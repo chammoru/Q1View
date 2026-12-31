@@ -7,6 +7,12 @@
 FileScanThread::FileScanThread(const CComparatorDoc* doc) : mDoc(doc) {}
 FileScanThread::~FileScanThread() { requestExitAndWait(); }
 
+void FileScanThread::requestExit()
+{
+	SThread::requestExit();
+	mCancelToken->cancel();
+}
+
 void FileScanThread::setup(unsigned changedSlots)
 {
 	// Called on the UI thread only after both workers have joined.
@@ -181,7 +187,7 @@ void FileScanThread::MeasureCurrent(const CurrentComparisonRequest& req, int t)
 				const bool aligned=a->ordinalKnown && b->ordinalKnown && a->curFrameID==b->curFrameID;
 				double value = aligned && copyMetrics(a->curFrameID,req.metric,cached,t) ? cached[0] :
 					LpipsEngine::getInstance().distance(a->rgbBuf, b->rgbBuf,
-					req.width, req.height, ROUNDUP_DWORD(req.width) * 3);
+					req.width, req.height, ROUNDUP_DWORD(req.width) * 3, mCancelToken.get());
 				if (std::isfinite(value)) {
 					result.full.Format(_T("%s %.4f"), CString(CA2W(metric.name)).GetString(), value);
 					result.state = _T("Ready");
@@ -189,7 +195,7 @@ void FileScanThread::MeasureCurrent(const CurrentComparisonRequest& req, int t)
 				if (req.hasRoi && !exitPending()) {
 					size_t off = (size_t)req.t * ROUNDUP_DWORD(req.width) * 3 + req.l * 3;
 					double crop = LpipsEngine::getInstance().distance(a->rgbBuf + off, b->rgbBuf + off,
-						req.r - req.l + 1, req.b - req.t + 1, ROUNDUP_DWORD(req.width) * 3);
+						req.r - req.l + 1, req.b - req.t + 1, ROUNDUP_DWORD(req.width) * 3, mCancelToken.get());
 					if (std::isfinite(crop)) result.roi.Format(_T("crop %dx%d %s(%.4f)"),
 						req.r - req.l + 1, req.b - req.t + 1, CString(CA2W(metric.name)).GetString(), crop);
 					else result.roi = _T("ROI: inference error");
@@ -328,4 +334,9 @@ bool FileScanThread::hasWork() const
 	SMutex::Autolock lock(mFrmCmpInfoLock);
 	return mPending[0] || mPending[1] || mPending[2] || mLiveRunning || mCurFrameID < mCurFrames;
 }
-void FileScanThread::ensureRunning() { if (hasWork() && !isRunning()) run(); }
+void FileScanThread::ensureRunning()
+{
+	if (!hasWork() || isRunning()) return;
+	mCancelToken = std::make_unique<LpipsCancelToken>();
+	run();
+}
