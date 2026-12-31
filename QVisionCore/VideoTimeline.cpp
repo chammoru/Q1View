@@ -80,9 +80,9 @@ std::vector<std::pair<int64_t, long>> syncTimes(FileReader& file, Box table, con
 	return times;
 }
 
-// FFmpeg refuses to land on an HEVC sync sample that a 'sync' sample group marks as an
-// open-GOP key sample (Apple writes these) while the request is earlier than that sample.
-// A table that cannot be walked to its end counts as marked.
+// FFmpeg does not land on an HEVC sync sample that a 'sync' sample group marks as an
+// open-GOP key sample (Apple writes these) for a request before that sample's time or,
+// with B-frames, just after it. A table that cannot be walked to its end counts as marked.
 bool hasSyncGroup(FileReader& file, Box table)
 {
 	for (auto p = table.payload; p < table.End();) {
@@ -161,17 +161,24 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	frameTicks = double(pts[1] - pts[0]);
 	// Keep CFR sync points too: a direct set(index) can decode a whole
 	// GOP inside OpenCV without checking the worker's cancellation flag.
-	// Leading frames only widen the direct seek where it is known to follow them.
-	const bool leads = constantRate && evenDecode && decodeStep == pts[1] - pts[0] && !hasSyncGroup(file, table);
+	// Leading frames are counted only where a direct seek is known to follow them.
+	const int64_t step = pts[1] - pts[0];
+	const bool useLeads = constantRate && evenDecode && decodeStep == step && !hasSyncGroup(file, table);
 	size_t k = 0;
 	for (long i = 0; i < count && k < sync.size(); ++i) {
 		if (pts[i] == sync[k].first) {
 			syncOrdinals.push_back(i);
 			// Open GOP: frames shown before this sync frame but decoded after it.
-			syncLeads.push_back(leads ? (std::max)(0L, i - sync[k].second) : 0);
+			syncLeads.push_back(useLeads ? (std::max)(0L, i - sync[k].second) : 0);
 			++k;
 		}
 	}
+	// With no edit list FFmpeg compares decode times with a request that is later by the
+	// start delay. In a GOP shorter than the next sync sample's leading frames plus that
+	// delay, a seek from the leading-frame range would select that next sample instead.
+	const long delay = offset.size || pts.front() <= 0 ? 0 : long((pts.front() + step - 1) / step);
+	for (size_t n = 0; n + 1 < syncOrdinals.size(); ++n)
+		if (syncOrdinals[n + 1] - syncOrdinals[n] < syncLeads[n + 1] + delay) syncLeads[n] = 0;
 }
 
 bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, const SeekCancelled& cancelled) const
