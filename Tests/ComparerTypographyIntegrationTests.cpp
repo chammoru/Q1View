@@ -23,6 +23,7 @@
 #include <share.h>
 #include <cmath>
 #include <functional>
+#include <random>
 #include <set>
 #include "WindowsUiPaintTestProbe.h"
 
@@ -238,6 +239,35 @@ void CheckMetricCancellation(CComparatorDoc* doc) {
 		}
 		Check(exact,"a frame comparison stops before the next plane and keeps the planes it has measured");
 	}
+}
+
+// Stops the sequence scan at many different moments. Wherever a stop falls, also between two pairs of one frame, the next
+// run has to compare that frame for the pairs that missed it; otherwise they never finish.
+void CheckStoppedScanCompletes(CComparatorDoc* doc) {
+	doc->StopAnalysis();
+	FileScanThread worker(doc);
+	std::mt19937 random(171);
+	LARGE_INTEGER frequency,now; QueryPerformanceFrequency(&frequency);
+	bool complete=true;
+	const auto finished=[&] {
+		for (int target:doc->ComparisonTargets()) {
+			const auto summary=worker.summary(target);
+			complete=complete && summary.error.IsEmpty() && summary.parsed==summary.eligible;
+		}
+	};
+	worker.setup();
+	// The time limit only ends the stops on a busy machine; the last scan is then left alone to finish.
+	const ULONGLONG end=GetTickCount64()+3000;
+	for (int stops=0;stops<600 && GetTickCount64()<end;++stops) {
+		if (!worker.hasWork()) { finished(); worker.setup(); }
+		worker.ensureRunning();
+		QueryPerformanceCounter(&now);
+		const LONGLONG until=now.QuadPart+frequency.QuadPart*(random()%800)/1000000;
+		while (now.QuadPart<until) { YieldProcessor(); QueryPerformanceCounter(&now); }
+		worker.requestExit(); worker.requestExitAndWait();
+	}
+	worker.ensureRunning(); worker.join(); finished();
+	Check(complete,"a sequence scan stopped at any moment later compares every frame of every pair");
 }
 
 // Lets |skip| LPIPS inferences run and holds the next one right before it starts until a stop reaches it, so that the
@@ -1114,6 +1144,7 @@ int RunComparerTypographyTests() {
 				SameCurrentResult(doc->mPairResults[0],beforeB) && scanner->currentMeasureCount(1)==countB,
 				"back-to-back independent C/D seeks finish both current results without recalculating B");
 			CheckCurrentRequestIsolation(doc);
+			CheckStoppedScanCompletes(doc);
 			doc->RefreshSelectionMetric(); WaitForAnalysis(doc);
 			unsigned long long beforeReferenceCounts[3];
 			for (int target=1;target<4;++target) beforeReferenceCounts[target-1]=scanner->currentMeasureCount(target);
