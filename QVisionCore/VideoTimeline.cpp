@@ -82,15 +82,16 @@ std::vector<std::pair<int64_t, long>> syncTimes(FileReader& file, Box table, con
 
 // FFmpeg does not land on an HEVC sync sample that a 'sync' sample group marks as an
 // open-GOP key sample (Apple writes these) for a request before that sample's time or,
-// with B-frames, just after it. A table that cannot be walked to its end counts as marked.
+// with B-frames, just after it. A table that cannot be walked to its end counts as marked, and so does a
+// group description that ends before its grouping type: only a file known to have no such group uses the range.
 bool hasSyncGroup(FileReader& file, Box table)
 {
 	for (auto p = table.payload; p < table.End();) {
 		Box child;
 		unsigned char header[8];
 		if (!ReadBox(file, p, table.End(), child)) return true;
-		if (child.type == FourCC('s','g','p','d') && payload(file, child, header, 8) &&
-			ReadBe32(header + 4) == FourCC('s','y','n','c')) return true;
+		if (child.type == FourCC('s','g','p','d') && (!payload(file, child, header, 8) ||
+			ReadBe32(header + 4) == FourCC('s','y','n','c'))) return true;
 		p = child.End();
 	}
 	return false;

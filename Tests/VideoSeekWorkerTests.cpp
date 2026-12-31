@@ -899,7 +899,7 @@ struct IndexSpec {
 	long startDelay = 0;                       // frames added to the reorder delay the leading frames need;
 	                                           // below zero some frames are shown before they are decoded
 	bool editList = true;                      // without one, presentation starts later by the whole delay
-	bool rollGroup = false, syncGroup = false; // sample group descriptions, written in this order
+	bool rollGroup = false, syncGroup = false, cutGroup = false; // sample group descriptions, written in this order
 	bool strayTail = false;                    // four bytes after the last box of the sample table
 };
 
@@ -943,6 +943,7 @@ std::filesystem::path writeIndex(const IndexSpec& spec)
 		box("ctts", be(spec.startDelay < 0 ? 1u << 24 : 0) + be(count) + offsets) + box("stss", be(0) + be(syncCount) + sync);
 	if (spec.rollGroup) table += box("sgpd", be(1u << 24) + "roll" + be(2) + be(1) + std::string(2, '\0'));
 	if (spec.syncGroup) table += box("sgpd", be(1u << 24) + "sync" + be(1) + be(1) + std::string(1, '\x15'));
+	if (spec.cutGroup) table += box("sgpd", be(1u << 24)); // ends before its grouping type
 	if (spec.strayTail) table += std::string(4, '\0');
 	const uint32_t duration = count * spec.step;
 	const std::string media = box("hdlr", be(0) + be(0) + "vide" + std::string(13, '\0')) +
@@ -1056,16 +1057,20 @@ void indexPlans()
 		"index-only file: a sync frame is never its own direct-seek target", indexPlan(deep, 96), indexPlan(deep, 97));
 	// FFmpeg does not land on a sync sample marked as an open-GOP key sample for a request near its own
 	// time. Only a 'sync' group description marks a file, wherever it stands among the others; a sample
-	// table that cannot be walked to its end is treated the same way.
-	IndexSpec rolled = base, marked = base, torn = base;
+	// table that cannot be walked to its end is treated the same way, and so is a group description
+	// that ends before its grouping type.
+	IndexSpec rolled = base, marked = base, torn = base, cut = base;
 	rolled.rollGroup = true;
 	marked.rollGroup = marked.syncGroup = true;
 	torn.strayTail = true;
+	cut.cutGroup = true;
 	check(indexPlan(rolled, 110) == 110, "index-only file: another sample group keeps the range", indexPlan(rolled, 110));
 	check(indexPlan(marked, 110) == 65 && indexPlan(marked, 112) == 112,
 		"index-only file: a 'sync' sample group gives up the range", indexPlan(marked, 110), indexPlan(marked, 112));
 	check(indexPlan(torn, 110) == 65 && indexPlan(torn, 112) == 112,
 		"index-only file: an unreadable end of the sample table gives up the range", indexPlan(torn, 110), indexPlan(torn, 112));
+	check(indexPlan(cut, 110) == 65 && indexPlan(cut, 112) == 112,
+		"index-only file: a group description without its grouping type gives up the range", indexPlan(cut, 110), indexPlan(cut, 112));
 	// Leading frames are counted in samples, which is decode time only while every decode step equals
 	// the presentation step: one odd step anywhere, or an even but different decode rate, will not do.
 	// The last sample's own duration is not a step between two samples.
