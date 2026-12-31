@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -228,6 +229,53 @@ void lastAbsoluteWins()
 	r.notes.waitFor(2);
 	check(r.take() == 401, "neighbouring absolute request delivered");
 	check(r.cap.sets == 4, "position after an unindexed seek is not trusted", r.cap.sets);
+}
+
+// Each request brings its own callback: a replaced request's callback must never fire.
+void notificationReplaced()
+{
+	Rig r;
+	Notes first;
+	r.cap.armSets(1);
+	r.cap.testOwns = false;
+	check(r.worker.request(r.cap, r.timeline, 100, r.cap.count, -1, false, first.fn()), "request with its own callback accepted");
+	r.cap.waitBlocked();
+	r.req(200, -1, false);
+	r.cap.unblock();
+	const auto deadline = Clock::now() + kHang;
+	while (!r.worker.complete()) {
+		if (Clock::now() > deadline) hang("waiting for the replacement seek");
+		std::this_thread::sleep_for(1ms);
+	}
+	check(r.take() == 200, "replacement request delivered");
+	r.worker.stop(); // joins the worker, so whichever callback it chose has returned
+	check(first.count() == 0 && r.notes.count() == 1, "only the newest request's callback is notified", first.count(), r.notes.count());
+}
+
+// The UI reads the mailbox when it is notified, so the callback must run with the worker's lock released.
+void notificationOutsideLock()
+{
+	Rig r;
+	std::promise<void> entered, release;
+	const auto resume = release.get_future().share();
+	r.cap.testOwns = false;
+	// The callback stays inside until the test lets it go. If it gave up by itself, a worker that
+	// notifies under its lock could unblock take() just before the wait below expires and pass.
+	check(r.worker.request(r.cap, r.timeline, 100, r.cap.count, -1, false,
+		[&entered, resume] { entered.set_value(); resume.wait(); }), "request with a blocking callback accepted");
+	if (entered.get_future().wait_for(kHang) != std::future_status::ready) hang("waiting for the ready callback");
+	// The callback is still running. Another thread must be able to use the worker meanwhile.
+	std::promise<long> taken;
+	auto result = taken.get_future();
+	std::thread reader([&] { cv::Mat m; taken.set_value(r.worker.take(m) ? idOf(m) : -1); });
+	// Decided while the callback is still held: take() finishes only if the lock is free.
+	const bool unlocked = result.wait_for(kHang) == std::future_status::ready;
+	release.set_value();
+	if (!unlocked && result.wait_for(kHang) != std::future_status::ready) hang("waiting for take() after the ready callback returned");
+	reader.join();
+	check(unlocked, "ready callback runs with the worker lock released");
+	check(result.get() == 100, "result is in the mailbox when the callback runs");
+	r.cap.testOwns = true;
 }
 
 void relativeCoalescing()
@@ -626,6 +674,29 @@ void cancelCfrWalk(const std::wstring& path, const q1::VideoTimeline& timeline,
 	check(notes.count() == 1 && cap.grabs == 9 && cap.sets == 2, "no stale CFR walk or notification", cap.grabs, cap.sets);
 }
 
+// 23.976 fps, sync sample every 48 frames. The frame number of sync sample 240 recomputed from its
+// timestamp rounds up to 241, which would aim the direct seek one frame past the request and fall back
+// to walking from the previous sync sample. The sample's own ordinal must be used instead.
+void cfrHintRounding(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref)
+{
+	struct HintCapture : CountingCapture {
+		double hint = -1;
+		bool set(int property, double value) override
+		{
+			if (property == cv::CAP_PROP_POS_FRAMES) hint = value;
+			return CountingCapture::set(property, value);
+		}
+	} cap;
+	if (!q1::openVideoCaptureW(cap, path)) { check(false, "open CFR rounding fixture"); return; }
+	const long key = 240, index = key + 17;
+	const double fps = cap.get(cv::CAP_PROP_FPS), keyMs = key * 1001.0 / 24.0;
+	check(std::ceil(keyMs * fps / 1000) == key + 1, "fixture frame rate reproduces the timestamp rounding hazard", long(fps * 1000));
+	cv::Mat frame;
+	check(timeline.read(cap, frame, index) && !frame.empty() && hashOf(frame) == ref[index],
+		"CFR read 17 frames past a sync sample shows the exact frame");
+	check(cap.sets == 1 && cap.hint == index, "CFR hint uses the sync sample's ordinal: one direct seek", cap.sets, long(cap.hint));
+}
+
 void realFile(const std::wstring& path, long expected)
 {
 	const std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
@@ -645,6 +716,7 @@ void realFile(const std::wstring& path, long expected)
 	timeline.open(path, n);
 	check(timeline.indexed(), "fixture timeline indexed");
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
+	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
 	Notes notes;
 	long wrong = 0, wrongNext = 0, stepSeeks = 0, steps = 0, seeks = 0, empty = 0;
 	const auto start = Clock::now();
@@ -694,6 +766,8 @@ int wmain(int argc, wchar_t** argv)
 	auto elapsed = [&] { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count(); };
 	absolute();
 	lastAbsoluteWins();
+	notificationReplaced();
+	notificationOutsideLock();
 	relativeCoalescing();
 	walkLimits();
 	if (failed) return 1;
@@ -709,7 +783,7 @@ int wmain(int argc, wchar_t** argv)
 	if (argc == 1) {
 		// Run from the repository root. Never silently skip missing fixtures.
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
-			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150},
+			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"seek-vfr.mp4", 90}, {L"seek-vfr-reverse.mp4", 90},
 			{L"vfr-gte.mp4", 390}, {L"vfr-lt.mp4", 390},
 			{L"vfr-idle-middle.mp4", 7320}, {L"vfr-single-gop.mp4", 1220}
