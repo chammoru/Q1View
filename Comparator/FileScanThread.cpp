@@ -13,6 +13,7 @@ void FileScanThread::setup(unsigned changedSlots)
 	SMutex::Autolock lock(mFrmCmpInfoLock);
 	++mScanGeneration;
 	for (int i=0;i<3;++i) { mPending[i].reset(); mLatestRequest[i]=0; }
+	for (auto& spare : mSpare) spare.reset();
 	mLiveRunning = false; mNextCurrentTarget=0;
 	mCurFrameID = mCurFrames = 0; mReadersReady = false;
 	mDirtyReaders |= changedSlots;
@@ -102,6 +103,7 @@ bool FileScanThread::threadLoop()
 		if (live) {
 			MeasureCurrent(*live,target);
 			SMutex::Autolock lock(mFrmCmpInfoLock);
+			retireCurrent(live);
 			mLiveRunning = false;
 		}
 		if (exitPending()) return false;
@@ -270,11 +272,31 @@ void FileScanThread::setPairError(int t, const CString& error, int metric)
 	else mSummary[t-1].metricError[metric] = error;
 }
 unsigned FileScanThread::decodeCount(int slot) const { SMutex::Autolock lock(mFrmCmpInfoLock); return mDecodeCounts[slot]; }
+// Called under mFrmCmpInfoLock. The same request may still be in other
+// pair slots or in MeasureCurrent. Only recycle its last private copy.
+void FileScanThread::retireCurrent(std::shared_ptr<const CurrentComparisonRequest>& request)
+{
+	if (request.use_count() == 1) {
+		for (int i = 0; i < 4; ++i) {
+			const auto& source = request->sources[i];
+			if (!mSpare[i] && source.use_count() == 1) mSpare[i] = source;
+		}
+	}
+	request.reset();
+}
+
+std::shared_ptr<ComparatorPane> FileScanThread::takeSpare(int slot)
+{
+	SMutex::Autolock lock(mFrmCmpInfoLock);
+	return std::move(mSpare[slot]);
+}
+
 void FileScanThread::queueCurrent(std::shared_ptr<const CurrentComparisonRequest> request)
 {
 	if (!request || !request->id) return;
 	SMutex::Autolock lock(mFrmCmpInfoLock);
 	for (int t=1;t<4;++t) if (request->targets&(1u<<t)) {
+		retireCurrent(mPending[t-1]);
 		mLatestRequest[t-1] = request->id; mPending[t-1] = request;
 	}
 }

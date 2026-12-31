@@ -1083,6 +1083,17 @@ bool CComparatorDoc::GetSelectionRect(int &l, int &t, int &r, int &b) const
 	return (r >= l && b >= t);
 }
 
+static void CopySnapshotBuffer(BYTE*& buffer, size_t& capacity, const BYTE* pixels, size_t bytes)
+{
+	if (capacity < bytes) {
+		auto* replacement = new BYTE[bytes];
+		delete[] buffer;
+		buffer = replacement;
+		capacity = bytes;
+	}
+	memcpy(buffer, pixels, bytes);
+}
+
 // Publish each pair's latest request for the actual displayed source frames and
 // committed ROI. Numerical work runs on owned snapshots, never on the UI thread.
 void CComparatorDoc::UpdateCurrentMetricState(int metricIdx)
@@ -1108,31 +1119,44 @@ void CComparatorDoc::UpdateCurrentMetricState(int metricIdx)
 		request->targets=changedTargets;
 		request->metric = metricIdx; request->width=mW; request->height=mH;
 		request->hasRoi=roi; request->l=l; request->t=t; request->r=r; request->b=b;
+		// LPIPS and RGB comparisons consume display BGR. Only native YUV
+		// pairs need original planes. A can participate in both kinds.
+		unsigned needRgb = 0, needOriginal = 0;
+		for (int target : targets) if (changedTargets & (1u << target)) {
+			auto* strategy = PairStrategy(target);
+			request->strategies[target-1] = strategy;
+			const unsigned pair = 1u | (1u << target);
+			if (metric.lazy || strategy == mRgbCompare) needRgb |= pair;
+			else needOriginal |= pair;
+		}
 		for (int i=0;i<4;++i) if ((i==0 || (changedTargets&(1u<<i))) && mPane[i].isAvail() && mPane[i].curFrameID>=0) {
 			const auto& source=mPane[i];
-			auto snapshot=std::make_shared<ComparatorPane>();
+			auto snapshot=mFileScanThread->takeSpare(i);
+			if (!snapshot) snapshot=std::make_shared<ComparatorPane>();
 			snapshot->curFrameID=source.curFrameID; snapshot->frames=source.frames;
 			snapshot->ordinalKnown=source.ordinalKnown;
 			snapshot->colorSpace=source.colorSpace; snapshot->csLoadInfo=source.csLoadInfo;
 			snapshot->csc2rgb888=source.csc2rgb888; snapshot->csc2yuv420=source.csc2yuv420;
-			snapshot->origBufSize=snapshot->origSceneSize=source.origSceneSize;
-			snapshot->origBuf=new BYTE[source.origSceneSize];
-			memcpy(snapshot->origBuf,source.origBuf,source.origSceneSize);
-			snapshot->rgbBufSize=source.rgbBufSize; snapshot->rgbBuf=new BYTE[source.rgbBufSize];
-			memcpy(snapshot->rgbBuf,source.rgbBuf,source.rgbBufSize); snapshot->rgbValid=true;
-			request->sources[i]=snapshot;
+			snapshot->origSceneSize=source.origSceneSize;
+			snapshot->yuvValid=false;
+			snapshot->rgbValid=(needRgb & (1u << i)) != 0;
+			if (needOriginal & (1u << i))
+				CopySnapshotBuffer(snapshot->origBuf, snapshot->origBufSize, source.origBuf, source.origSceneSize);
+			if (snapshot->rgbValid)
+				CopySnapshotBuffer(snapshot->rgbBuf, snapshot->rgbBufSize, source.rgbBuf,
+					size_t(ROUNDUP_DWORD(mW)) * mH * QIMG_DST_RGB_BYTES);
+			request->sources[i]=std::move(snapshot);
 		}
 		for (int target : targets) if (changedTargets&(1u<<target)) {
 			mCurrentSignature[target-1]=signatures[target-1];
 			mCurrentPairRequests[target-1]=request->id;
-			request->strategies[target-1]=PairStrategy(target);
 			mPairResults[target-1]=PairCurrentResult();
 			mPairResults[target-1].request=request->id;
 			mPairResults[target-1].state=_T("Computing");
 			if (!request->sources[0] || !request->sources[target])
 				mPairResults[target-1].state=_T("Unavailable: current frame could not be decoded");
 		}
-		mFileScanThread->queueCurrent(request);
+		mFileScanThread->queueCurrent(std::move(request));
 		static_cast<CMainFrame*>(AfxGetMainWnd())->SetTimer(CTI_ID_POS_INVALIDATE,VIT_INVALIDATE_DUR,nullptr);
 	}
 	for (int target : targets) {
