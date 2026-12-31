@@ -114,9 +114,19 @@ private:
 						if (!cap.grab()) { advanced = -1; break; }
 						++advanced;
 					}
+					// A walk counts frames, but a decoder can leave out a damaged one.
+					// A long walk replaces a seek that goes by timestamps and retries:
+					// trust its count only if they agree, else fall back to that seek.
+					const bool longWalk = index - next >= walkLimit;
+					if (longWalk && advanced > next && !timeline.isAt(cap, advanced - 1))
+						advanced = -1;
 					if (advanced == index + 1 && !cancelled())
 						ok = cap.retrieve(frame) && !frame.empty();
-					if (!ok && !cancelled()) advanced = -1;
+					if (!ok && !cancelled()) {
+						advanced = -1;
+						if (longWalk) ok = timeline.read(cap, frame, index, cancelled);
+						if (ok) advanced = index + 1;
+					}
 				} else {
 					ok = timeline.read(cap, frame, index, cancelled);
 					if (ok && timeline.indexed()) advanced = index + 1;

@@ -27,6 +27,8 @@ public:
 	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {}) const;
 	// Sync frame that read(index) starts decoding from, -1 if unknown.
 	long seekStart(const cv::VideoCapture& capture, long index) const;
+	// The frame that capture grabbed last is frame index, judged by its timestamp as in read().
+	bool isAt(const cv::VideoCapture& capture, long index) const;
 private:
 	long nextAnchor(long& sync, long index, double fps) const;
 	std::vector<double> milliseconds;

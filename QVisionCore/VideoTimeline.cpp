@@ -98,6 +98,8 @@ bool hasSyncGroup(FileReader& file, Box table)
 
 // OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
 constexpr int seekPreroll = 16;
+// Two times in ms that are no further apart than this belong to the same frame.
+constexpr double timeTolerance = 0.0001;
 }
 
 void VideoTimeline::open(const std::wstring& path, long count)
@@ -237,8 +239,8 @@ bool VideoTimeline::read(cv::VideoCapture& cap, cv::Mat& frame, long index, cons
 			if (cancelled && cancelled()) return false;
 			if (!cap.grab()) return false;
 			const double t = cap.get(cv::CAP_PROP_POS_MSEC);
-			if (!std::isfinite(t) || t <= prev || t > target + 0.0001) break;
-			if (std::abs(t - target) <= 0.0001)
+			if (!std::isfinite(t) || t <= prev || t > target + timeTolerance) break;
+			if (std::abs(t - target) <= timeTolerance)
 				return cap.retrieve(frame) && !frame.empty();
 			prev = t;
 		}
@@ -277,5 +279,11 @@ long VideoTimeline::seekStart(const cv::VideoCapture& cap, long index) const
 	long sync = long(std::upper_bound(syncOrdinals.begin(), syncOrdinals.end(), index) - syncOrdinals.begin());
 	nextAnchor(sync, index, fps);
 	return sync < 0 ? -1 : syncOrdinals[sync];
+}
+
+bool VideoTimeline::isAt(const cv::VideoCapture& cap, long index) const
+{
+	return index >= 0 && size_t(index) < milliseconds.size() &&
+		std::abs(cap.get(cv::CAP_PROP_POS_MSEC) - milliseconds[index]) <= timeTolerance;
 }
 }

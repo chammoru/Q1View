@@ -56,7 +56,7 @@ struct FakeCapture : cv::VideoCapture {
 	std::atomic<long> sets{0}, grabs{0}, retrieves{0};
 	std::atomic<int> inside{0};
 	std::atomic<bool> overlap{false}, testOwns{true}, retrieveFails{false};
-	std::atomic<long> strayCalls{0}, failGrabAt{-1}, throwGrabAt{-1};
+	std::atomic<long> strayCalls{0}, failGrabAt{-1}, throwGrabAt{-1}, dropAt{-1};
 
 	std::mutex m;
 	std::condition_variable cv;
@@ -103,6 +103,7 @@ struct FakeCapture : cv::VideoCapture {
 		Scope scope(*this);
 		maybeGate(Grab);
 		if (pos == throwGrabAt) throw std::runtime_error("decode failed");
+		if (pos == dropAt) ++pos; // the decoder leaves this frame out and shows the next one
 		if (pos >= count || pos == failGrabAt) return false;
 		grabbed = pos++;
 		++grabs;
@@ -699,6 +700,46 @@ void absoluteDuringBacklog()
 		"a finished walk hands back the frame after its target", r.cap.sets - sets, r.cap.grabs - grabs);
 }
 
+// A walk counts frames, read() goes by their timestamps and retries. A long walk stands in for read(), so it must end on
+// the same frame when frame 100, on its way, makes one grab() fail or is left out by the decoder without any error.
+void damagedBacklog()
+{
+	for (const bool dropped : {false, true}) for (const long next : {60L, 71L}) { // 71: the shortest long walk
+		Rig r;
+		r.index(kGop60, 150);
+		check(r.go(next - 1, -1, false) == next - 1, "seed position", next);
+		(dropped ? r.cap.dropAt : r.cap.failGrabAt) = 100;
+		// read() gets past the dropped frame at once. A grab that always fails stops it from 77 and from 0, but not at 135.
+		const long expected = r.cap.sets + (dropped ? 1 : 3);
+		check(r.go(135, next, true) == 135, dropped ? "a long walk past a dropped frame ends on the requested frame" :
+			"a long walk past a failed grab ends on the requested frame", next);
+		check(r.cap.sets == expected, "a long walk that went wrong falls back to read()", next, r.cap.sets - expected);
+		check(r.go(136, 136, true) == 136 && r.cap.sets == expected, "the step after the fallback continues from it", next);
+	}
+	{
+		Rig r;
+		r.index(kGop60, 150);
+		check(r.go(71, -1, false) == 71, "seed position");
+		r.cap.failGrabAt = 100;
+		const long sets = r.cap.sets;
+		check(r.go(135, 72, true) == -1 && r.tookOk && r.cap.sets == sets, "distance 63: a failed grab is still reported at once", r.cap.sets - sets);
+	}
+	// The walk is replaced after it lost a frame: the absolute request must not continue from its count.
+	Rig r;
+	r.index(kGop60, 150);
+	check(r.go(59, -1, false) == 59, "seed position");
+	r.cap.dropAt = 80;
+	r.cap.armGrab(100);
+	const long notes = r.notes.count();
+	r.req(135, 60, true);
+	r.cap.waitBlocked();
+	r.req(105, -1, false);
+	r.cap.unblock();
+	r.notes.waitFor(notes + 1);
+	const long shown = r.take();
+	check(shown == 105, "an absolute request over a walk that lost a frame shows its own frame", shown);
+}
+
 void seekStarts()
 {
 	const FakeCapture cap; // reports 30 fps
@@ -1201,6 +1242,7 @@ int wmain(int argc, wchar_t** argv)
 		// Run from the repository root. Never silently skip missing fixtures.
 		longBacklog();
 		absoluteDuringBacklog();
+		damagedBacklog();
 		seekStarts();
 		for (unsigned seed = 1; seed <= 50; ++seed) fuzz(seed, 400, true);
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
