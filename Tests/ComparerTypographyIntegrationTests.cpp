@@ -219,6 +219,16 @@ void CheckMetricCancellation(CComparatorDoc* doc) {
 		worker.queueCurrent(request); worker.threadLoop();
 		Check(stopping.reached && !worker.copyCurrent(1,1,result),"a stop reaches a frame comparison in progress and its result is dropped");
 	}
+	{
+		FileScanThread worker(doc);
+		StopDuringMetricStrategy stopping; stopping.Setup(doc->mW,doc->mH); stopping.worker=&worker;
+		auto* const strategy=doc->mPairStrategies[0];
+		doc->mPairStrategies[0]=&stopping; worker.setup(); doc->mPairStrategies[0]=strategy;
+		const bool ready=worker.readyToRun()==SMP_OK;
+		worker.threadLoop();
+		Check(ready && stopping.reached && !worker.isFrameParsed(0) && !worker.summary(1).parsed,
+			"a stop reaches the frame comparison of the sequence scan, which stores nothing of that frame");
+	}
 	// Every plane is a place to stop, and offering to stop does not change what is measured.
 	for (int target:{1,2}) {
 		constexpr double untouched=-1000;
@@ -309,14 +319,22 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 	doc->StopAnalysis();
 	const double expected=score(1,nullptr);
 	{
-		LpipsCancelToken before,during,next;
+		LpipsCancelToken before,preparing,during,next;
 		before.cancel();
-		engine.runProbe=[&](const LpipsCancelToken*) { during.cancel(); };
+		bool started=false,published=false;
+		engine.prepareProbe=[&](const LpipsCancelToken*) { preparing.cancel(); };
+		engine.runProbe=[&](const LpipsCancelToken*) { started=true; };
+		const double prepared=score(1,&preparing);
+		engine.prepareProbe=nullptr;
+		Check(std::isnan(prepared) && !started,"a stop while the images are prepared keeps the LPIPS inference from starting");
+		engine.runProbe=[&](const LpipsCancelToken* token) { published=token->published(); during.cancel(); };
 		const double interrupted=score(1,&during);
 		engine.runProbe=nullptr;
 		Check(std::isfinite(expected) && std::isnan(interrupted) && std::isnan(score(1,&during)) && std::isnan(score(1,&before)),
 			"a stop ends the LPIPS inference about to run and every later one with the same token");
 		Check(score(1,&next)==expected,"an ended LPIPS inference leaves the model usable for the next token");
+		Check(published && !preparing.published() && !during.published() && !next.published(),
+			"a token knows the run options only while its inference runs");
 	}
 	{
 		HeldInference probe(doc,1);
@@ -340,10 +358,20 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 		Check(worker.copyCurrent(1,2,result) && result.state==_T("Ready") && result.full==text,"the base scan measures LPIPS again after a stop");
 	}
 	{
-		// Both workers want the engine: one is held inside it and the other one waits for it or is about to.
+		HeldInference probe(doc,1); // The full frame is measured, the inference of the selection is held.
+		FileScanThread worker(doc);
+		PairCurrentResult result;
+		auto request=TestCurrentRequest(doc,3,2); request->metric=2;
+		request->hasRoi=true; request->r=request->b=7;
+		worker.queueCurrent(request); worker.ensureRunning(); probe.Wait(); worker.requestExit(); worker.requestExitAndWait();
+		Check(probe.Ended() && !worker.copyCurrent(1,3,result),"stopping the base scan ends its LPIPS measurement of the selection too");
+	}
+	{
+		// Both workers want the engine: one is held inside it and the other one waits for it or is about to. The other one
+		// may still get in if this thread is interrupted between its two requests; it is then ended by the second one.
 		HeldInference probe(doc);
 		doc->SelectMetric(2); probe.Wait(); doc->SelectMetric(METRIC_PSNR_IDX);
-		Check(probe.Ended() && !doc->IsLpipsScanRunning() && stored()==1,"switching the metric does not wait for an LPIPS inference in flight");
+		Check(probe.held && !probe.missed && !doc->IsLpipsScanRunning() && stored()==1,"switching the metric does not wait for an LPIPS inference in flight");
 	}
 	doc->SelectMetric(2); WaitForAnalysis(doc,30000);
 	bool complete=true;

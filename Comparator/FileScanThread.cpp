@@ -9,6 +9,8 @@ FileScanThread::~FileScanThread() { requestExitAndWait(); }
 
 void FileScanThread::requestExit()
 {
+	// First the flag, then the token: a worker whose inference was ended must find that it was asked to stop, or it
+	// would take the missing score for an error.
 	SThread::requestExit();
 	mCancelToken->cancel();
 }
