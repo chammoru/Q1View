@@ -16,7 +16,8 @@ def triggers(name):
 
 def glob(pattern):
     # A single star cannot cross directories; double stars can.
-    if not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
+    # Actions also matches zero directories for **/, unlike a literal .*/.
+    if "**/" in pattern or not re.fullmatch(r"[A-Za-z0-9_./*-]+", pattern):
         raise ValueError(f"Unsupported filter syntax: {pattern}")
     return re.compile(re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*"))
 
@@ -58,6 +59,9 @@ def main():
         "CMakeLists.txt", "ViewerQt/main.cpp", "tests/core_smoke.cpp", "Tests/QtDrawerTests.cpp",
         "Tests/NewTests.cpp", "Tests/fixtures/sample_16x16.png", "Tests/fixtures/raw/gradient_16x16.yuv420",
         "Tests/fixtures/qt/video.mp4", "QVisionCore/qimage_cs.c", "QCommon/inc/example.h",
+        "QCommon/inc/QFileActionsWin.h",
+        "SMultithreadPlus/src/SThread.cpp", "QVisionCore/QImageStr.h", "ViewerQt/MainWindow.h",
+        "assets/fonts/PretendardVariable.ttf", "packaging/linux/q1view-viewer-qt.desktop",
         "build/Ensure-HeifDependency.ps1", "build/check_ci_paths.py", ".github/workflows/viewer-qt.yml",
     ):
         expect(True, "Viewer/MainFrm.cpp", path)

@@ -73,10 +73,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check cross-platform path filters
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
-          python3 -m pip install PyYAML==6.0.3
-          python3 build/check_ci_paths.py
+          python3 -m venv "$RUNNER_TEMP/ci-paths"
+          python="$RUNNER_TEMP/ci-paths/bin/python"
+          "$python" -m pip install PyYAML==6.0.3
+          "$python" build/check_ci_paths.py
 
       - name: Configure
         run: cmake -S . -B build -DQ1VIEW_BUILD_SMOKE_TEST=ON

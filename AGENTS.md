@@ -50,8 +50,15 @@ Store submission.
 - Do not wait for unrelated pending Linux or macOS jobs on Windows-only PRs. Report any failed or cancelled check and assess its relevance before merging. Never bypass required checks or merge without authorization.
 - For shared code, Qt, CMake, CI changes, mixed changes or uncertain scope, verify all affected platforms. Treat missing expected checks as unresolved, not as passes.
 - Keep the Windows-only exclusions in both triggers of cmake-core.yml and viewer-qt.yml in sync. Check CMake sources and fixture consumers before extending them. Never exclude Tests or QVisionCore wholesale.
-- Run `python build/check_ci_paths.py` (PyYAML) after changing filters. Do not make checks from path-filtered workflows mandatory; a skipped workflow may never report a result.
+- After changing filters, run the path checks from the repository root in an isolated environment (PowerShell below). Do not make checks from path-filtered workflows mandatory; a skipped workflow may never report a result.
 - This policy does not change release verification or tagging requirements.
+
+```powershell
+$venv = Join-Path $env:TEMP "q1view-ci-paths"
+python -m venv $venv
+& "$venv\Scripts\python.exe" -m pip install PyYAML==6.0.3
+& "$venv\Scripts\python.exe" build/check_ci_paths.py
+```
 
 ## Changelog and release notes
 
