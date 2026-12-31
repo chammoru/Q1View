@@ -44,6 +44,13 @@ Use the GitHub Actions release workflow as the final authority for tagged
 release builds, packaging, signing, GitHub Release creation, and Microsoft
 Store submission.
 
+## Pull request CI policy
+
+- For Windows-only changes, check the applicable Windows jobs only (Build Windows x64, Gallery validation when triggered, and any other relevant Windows jobs). Do not wait for unrelated Linux or macOS jobs. Never bypass required checks or merge without authorization.
+- For shared code, Qt, CMake, CI changes, mixed changes or uncertain scope, verify all affected platforms. Treat missing expected checks as unresolved, not as passes.
+- Keep the Windows-only exclusions in both triggers of cmake-core.yml and viewer-qt.yml in sync. Check CMake sources and fixture consumers before extending them. Never exclude Tests or QVisionCore wholesale.
+- This policy does not change release verification or tagging requirements.
+
 ## Changelog and release notes
 
 **Write each changelog bullet and paragraph as a single logical line. Do not
