@@ -101,6 +101,42 @@ bool hasSyncGroup(FileReader& file, Box table)
 constexpr int seekPreroll = 16;
 // Two times in ms that are no further apart than this belong to the same frame.
 constexpr double timeTolerance = 0.0001;
+// Duration of the last sample in decode order. Added to the last presentation time it gives the length in the
+// track header. With B-frames the stts entry of the last displayed frame is only the distance to the next decode.
+double lastDuration(FileReader& file, Box stts)
+{
+	unsigned char data[4];
+	if (!file.Read(stts.payload + 4, data, 4) ||
+		!file.Read(stts.payload + 8ULL * ReadBe32(data) + 4, data, 4)) return 0;
+	return ReadBe32(data);
+}
+
+// Where the movie timeline starts inside a track, in seconds after the track's first sample: the part its
+// edit list skips (encoder priming) less the empty edit that delays it. Without an edit list, at the first sample.
+double movieStart(FileReader& file, Box root, Box track)
+{
+	Box movie, media, box;
+	unsigned char data[24];
+	auto timescale = [&](Box parent, const char* type) {
+		return findBox(file, parent, type, box) && payload(file, box, data, 24) && data[0] <= 1 ?
+			double(ReadBe32(data + (data[0] ? 20 : 12))) : 0.0;
+	};
+	if (!findBox(file, root, "moov", movie) || !findBox(file, track, "mdia", media)) return 0;
+	const double movieScale = timescale(movie, "mvhd"), scale = timescale(media, "mdhd");
+	if (!movieScale || !scale || !findBox(file, track, "edts", box) || !findBox(file, box, "elst", box) ||
+		!payload(file, box, data, 8) || data[0] > 1) return 0;
+	const bool wide = data[0] != 0;
+	const unsigned size = wide ? 20 : 12;
+	const auto edits = ReadBe32(data + 4);
+	double delay = 0;
+	for (uint32_t i = 0; i < edits && (i + 1ULL) * size + 8 <= box.End() - box.payload; ++i) {
+		if (!file.Read(box.payload + 8 + uint64_t(i) * size, data, size)) break;
+		const int64_t start = wide ? int64_t(ReadBe64(data + 8)) : int32_t(ReadBe32(data + 4));
+		if (start >= 0) return start / scale - delay;
+		delay += (wide ? ReadBe64(data) : ReadBe32(data)) / movieScale;
+	}
+	return -delay;
+}
 }
 
 void VideoTimeline::open(const std::wstring& path, long count)
@@ -110,9 +146,10 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	syncLeads.clear();
 	frameTicks = 0;
 	constantRate = false;
+	lastMilliseconds = audioShift = 0;
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
-	Box root, movie, track, media, handler, table, timing, offset, edit;
+	Box root, movie, track, media, handler, table, timing, offset, edit, audio;
 	root.size = file.Size();
 	if (!findBox(file, root, "moov", movie) || findBox(file, movie, "mvex", edit)) return;
 	unsigned char data[32];
@@ -122,6 +159,7 @@ void VideoTimeline::open(const std::wstring& path, long count)
 		Box candidate;
 		if (!findBox(file, track, "mdia", candidate) || !findBox(file, candidate, "hdlr", handler) ||
 			!payload(file, handler, data, 12)) return;
+		if (ReadBe32(data + 8) == FourCC('s','o','u','n') && !audio.size) audio = track;
 		if (ReadBe32(data + 8) != FourCC('v','i','d','e')) continue;
 		if (found) return;
 		found = true;
@@ -160,6 +198,9 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	}
 	milliseconds.reserve(count);
 	for (auto t : pts) milliseconds.push_back((t - pts.front()) * 1000.0 / scale);
+	lastMilliseconds = lastDuration(file, timing) * 1000.0 / scale;
+	// An edit list starts the movie at the first frame. Without one, both tracks start at media time 0.
+	audioShift = (offset.size ? 0 : pts.front() / scale) + (audio.size ? movieStart(file, root, audio) : 0);
 	// Compare exact presentation ticks, not rounded milliseconds or DTS runs.
 	constantRate = true;
 	for (long i = 2; constantRate && i < count; ++i)
@@ -286,5 +327,26 @@ bool VideoTimeline::isAt(const cv::VideoCapture& cap, long index) const
 {
 	return index >= 0 && size_t(index) < milliseconds.size() &&
 		std::abs(cap.get(cv::CAP_PROP_POS_MSEC) - milliseconds[index]) <= timeTolerance;
+}
+
+double VideoTimeline::seconds(long ordinal) const
+{
+	if (!indexed() || ordinal < 0 || ordinal > count()) return -1;
+	return (ordinal < count() ? milliseconds[ordinal] : milliseconds.back() + lastMilliseconds) / 1000;
+}
+
+long VideoTimeline::ordinalAt(double seconds) const
+{
+	if (!indexed()) return -1;
+	// The tolerance keeps the rounded seconds(i) inside frame i.
+	const double t = seconds * 1000 + 0.0001;
+	if (t >= milliseconds.back() + lastMilliseconds) return count();
+	return (std::max)(0L, static_cast<long>(
+		std::upper_bound(milliseconds.begin(), milliseconds.end(), t) - milliseconds.begin()) - 1);
+}
+
+double VideoTimeline::audioSeconds(double seconds) const
+{
+	return seconds + audioShift;
 }
 }

@@ -754,6 +754,119 @@ void seekStarts()
 	check(timeline.seekStart(cap, 89) == 20, "variable-rate seek start near the end of the file", timeline.seekStart(cap, 89));
 }
 
+// ---- presentation times ---------------------------------------------------
+
+void sameTime(double actual, double expected, const char* what)
+{
+	check(std::abs(actual - expected) < 1e-6, what, std::lround(actual * 1e6), std::lround(expected * 1e6));
+}
+
+std::string be(uint64_t value, int bytes)
+{
+	std::string s;
+	while (bytes--) s += char(value >> (8 * bytes));
+	return s;
+}
+
+std::string box(const char* type, const std::string& body) { return be(body.size() + 8, 4) + type + body; }
+
+struct Edit { uint64_t duration; int64_t start; };
+std::string editList(int version, const std::vector<Edit>& edits)
+{
+	const int width = version ? 8 : 4;
+	std::string list = be(uint64_t(version) << 24, 4) + be(edits.size(), 4);
+	for (const auto& e : edits) list += be(e.duration, width) + be(uint64_t(e.start), width) + be(65536, 4);
+	return box("edts", box("elst", list));
+}
+
+// Opens a header-only MP4: four frames shown at 40, 80, 120 and 160 ms of track time, decoded in the order
+// 1 4 2 3 with the last decoded one lasting 500 ms, and a 48 kHz audio track. The movie timescale is 1000.
+void openHeader(q1::VideoTimeline& timeline, const std::string& videoEdits, const std::string& audioEdits, long count = 4)
+{
+	auto track = [](const char* kind, uint32_t scale, const std::string& edits, const std::string& table) {
+		return box("trak", edits + box("mdia", box("mdhd", be(0, 12) + be(scale, 4) + be(0, 8)) +
+			box("hdlr", be(0, 8) + kind + be(0, 13)) + box("minf", box("stbl", table))));
+	};
+	const std::string frames =
+		box("stts", be(0, 4) + be(2, 4) + be(3, 4) + be(40, 4) + be(1, 4) + be(500, 4)) +
+		box("ctts", be(0, 4) + be(3, 4) + be(1, 4) + be(40, 4) + be(1, 4) + be(120, 4) + be(2, 4) + be(0, 4));
+	const std::string movie = box("moov", box("mvhd", be(0, 12) + be(1000, 4) + be(0, 8)) +
+		track("vide", 1000, videoEdits, frames) + track("soun", 48000, audioEdits, ""));
+	const auto path = std::filesystem::temp_directory_path() /
+		(L"VideoSeekWorkerTests" + std::to_wstring(_getpid()) + L".mp4");
+	std::ofstream(path, std::ios::binary) << movie;
+	timeline.open(path.wstring(), count);
+	std::filesystem::remove(path);
+}
+
+void headerTimes()
+{
+	const double priming = 1024 / 48000.0;
+	q1::VideoTimeline usual, late, plain, other;
+	openHeader(usual, editList(0, { {620, 40} }), editList(0, { {620, 1024} }));
+	check(usual.indexed() && usual.count() == 4, "header-only file is indexed", usual.count());
+	sameTime(usual.seconds(0), 0, "the first displayed frame is at 0");
+	sameTime(usual.seconds(3), 0.12, "the last displayed frame starts at 120 ms");
+	sameTime(usual.seconds(4), 0.62, "the length includes the last sample's 500 ms");
+	check(usual.seconds(-1) == -1 && usual.seconds(5) == -1, "no time outside the file");
+	const struct { double seconds; long ordinal; } shown[] = {
+		{-1, 0}, {0, 0}, {0.0399, 0}, {0.04, 1}, {0.0799, 1}, {0.12, 3}, {0.6199, 3}, {0.62, 4}, {100, 4}
+	};
+	for (const auto& s : shown)
+		check(usual.ordinalAt(s.seconds) == s.ordinal, "frame on screen at a time", usual.ordinalAt(s.seconds), s.ordinal);
+	sameTime(usual.audioSeconds(0.1), 0.1 + priming, "the audio position skips the encoder priming");
+
+	for (int version : {0, 1}) {
+		openHeader(late, editList(version, { {620, 40} }), editList(version, { {500, -1}, {200, -1}, {620, 1024} }));
+		sameTime(late.audioSeconds(0), priming - 0.7, "a delayed audio track has not begun at the first frame");
+		sameTime(late.audioSeconds(1), priming + 0.3, "a delayed audio track runs behind the video by its delay");
+	}
+	openHeader(plain, "", "");
+	sameTime(plain.seconds(4), 0.62, "the length does not depend on an edit list");
+	sameTime(plain.audioSeconds(0), 0.04, "without edit lists the first frame is 40 ms into both tracks");
+	openHeader(other, "", "", 5);
+	check(!other.indexed() && other.count() == 0 && other.seconds(0) == -1 && other.ordinalAt(0) == -1,
+		"a file without an index has no times", other.count(), other.ordinalAt(0));
+}
+
+void fixtureTimes()
+{
+	// Frame rate of the constant-rate files, and the length in the track header.
+	const struct { const wchar_t* name; long frames; double fps, length; } fixtures[] = {
+		{L"cfr-gop.mp4", 150, 30, 5}, {L"cfr-23976-gop48.mp4", 264, 24000 / 1001.0, 11.011},
+		{L"cfr-open-gop48.mp4", 144, 30, 4.8}, {L"audio-first-vfr.mp4", 20, 0, 1.866667},
+		{L"seek-vfr.mp4", 90, 0, 3.916667}, {L"seek-vfr-reverse.mp4", 90, 0, 4},
+		{L"vfr-gte.mp4", 390, 0, 11.816667}, {L"vfr-lt.mp4", 390, 0, 12},
+		{L"vfr-idle-middle.mp4", 7320, 0, 240}, {L"vfr-single-gop.mp4", 1220, 0, 39.016667}
+	};
+	for (const auto& fixture : fixtures) {
+		const std::wstring name = fixture.name;
+		q1::VideoTimeline timeline;
+		timeline.open(L"Tests/fixtures/" + name, fixture.frames);
+		check(timeline.count() == fixture.frames, "every fixture frame has a time", timeline.count(), fixture.frames);
+		sameTime(timeline.seconds(fixture.frames), fixture.length, "fixture length includes the last sample");
+		long wrongTime = 0, wrongFrame = 0;
+		for (long i = 0; i < timeline.count(); ++i) {
+			const double t = timeline.seconds(i);
+			if (fixture.fps && std::abs(t - i / fixture.fps) > 1e-6) ++wrongTime;
+			if (timeline.ordinalAt(t) != i || timeline.ordinalAt((t + timeline.seconds(i + 1)) / 2) != i) ++wrongFrame;
+		}
+		check(wrongTime == 0, "constant rate: a frame's time is frame / fps", wrongTime);
+		check(wrongFrame == 0, "a frame is on screen from its own time until the next one", wrongFrame);
+		if (name == L"vfr-idle-middle.mp4") {
+			sameTime(timeline.seconds(3600), 60, "the 60 Hz part ends after a minute");
+			sameTime(timeline.seconds(3601), 61, "the 1 Hz part follows");
+			sameTime(timeline.seconds(3736), 180.266667, "frame 3736 is at 3 minutes, not at 3736 / average fps");
+			check(timeline.ordinalAt(100.5) == 3640, "frame on screen inside the 1 Hz part", timeline.ordinalAt(100.5));
+		}
+		if (name == L"audio-first-vfr.mp4")
+			sameTime(timeline.audioSeconds(0), 1024 / 8000.0, "audio-first file: the position skips the priming");
+	}
+	q1::VideoTimeline other;
+	other.open(L"Tests/VideoSeekWorkerTests.cpp", 10);
+	check(!other.indexed() && other.seconds(0) == -1 && other.ordinalAt(1) == -1, "a file that is no MP4 has no times");
+}
+
 // ---- real files -----------------------------------------------------------
 
 struct CountingCapture : cv::VideoCapture {
@@ -1232,6 +1345,7 @@ int wmain(int argc, wchar_t** argv)
 	notificationOutsideLock();
 	relativeCoalescing();
 	walkLimits();
+	headerTimes();
 	if (failed) return 1;
 	absoluteDuringWalk();
 	readyNotTaken();
@@ -1250,6 +1364,7 @@ int wmain(int argc, wchar_t** argv)
 		damagedBacklog();
 		seekStarts();
 		for (unsigned seed = 1; seed <= 50; ++seed) fuzz(seed, 400, true);
+		fixtureTimes();
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"cfr-open-gop48.mp4", 144},
