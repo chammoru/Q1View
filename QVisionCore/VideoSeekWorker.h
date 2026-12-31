@@ -87,9 +87,10 @@ private:
 			const long index = target;
 			long count = frames;
 			const auto next = position;
+			const bool steps = stepping;
 			// Cover a burst of queued arrow repeats without turning an
 			// arbitrary long jump into an unbounded sequential decode.
-			const long walkLimit = stepping ? 64 : 16;
+			const long walkLimit = steps ? 64 : 16;
 			position = -1;
 			queued = false;
 			lock.unlock();
@@ -98,18 +99,34 @@ private:
 			long advanced = -1;
 			try {
 				const SeekCancelled cancelled = [this, id] { return generation != id; };
+				// A longer backlog of steps still walks if a seek would start at or
+				// before the capture's position: it would decode the same frames,
+				// the first ones inside an uninterruptible set().
+				const long seekStart = steps ? timeline.seekStart(cap, index) : -1;
+				const bool walk = next >= 0 && index >= next &&
+					(index - next < walkLimit || (seekStart >= 0 && seekStart <= next));
 				if (index > 0 && index == count - 1 && !timeline.indexed()) {
 					ok = readLastVideoFrame(cap, frame, count, cancelled);
-				} else if (next >= 0 && index >= next && index - next < walkLimit) {
-					// A short forward walk avoids OpenCV's uninterruptible GOP seek.
+				} else if (walk) {
+					// A forward walk avoids OpenCV's uninterruptible GOP seek.
 					advanced = next;
 					while (advanced <= index && !cancelled()) {
 						if (!cap.grab()) { advanced = -1; break; }
 						++advanced;
 					}
+					// A walk counts frames, but a decoder can leave out a damaged one.
+					// A long walk replaces a seek that goes by timestamps and retries:
+					// trust its count only if they agree, else fall back to that seek.
+					const bool longWalk = index - next >= walkLimit;
+					if (longWalk && advanced > next && !timeline.isAt(cap, advanced - 1))
+						advanced = -1;
 					if (advanced == index + 1 && !cancelled())
 						ok = cap.retrieve(frame) && !frame.empty();
-					if (!ok && !cancelled()) advanced = -1;
+					if (!ok && !cancelled()) {
+						advanced = -1;
+						if (longWalk) ok = timeline.read(cap, frame, index, cancelled);
+						if (ok) advanced = index + 1;
+					}
 				} else {
 					ok = timeline.read(cap, frame, index, cancelled);
 					if (ok && timeline.indexed()) advanced = index + 1;
