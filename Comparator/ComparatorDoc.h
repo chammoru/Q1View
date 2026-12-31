@@ -160,7 +160,7 @@ public:
 	void UpdateCurrentMetricState(int metricIdx);
 	void RefreshSelectionMetric();
 	bool IsLpipsScanRunning() const;
-	void StopLpipsScanThread();
+	void StopScanThreads();
 
 // Overrides
 public:
