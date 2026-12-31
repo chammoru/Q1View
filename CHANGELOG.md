@@ -6,6 +6,10 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ## [Unreleased]
 
+---
+
+## [2.8.10] — 2026-12-31
+
 ### Changed
 
 - Windows Comparator: reduce frame copying during navigation and playback, especially when comparing 4K videos.
@@ -619,7 +623,8 @@ Native display checks passed at 100–175%; 200% layout/font calculations passed
 
 ---
 
-[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.9...HEAD
+[Unreleased]: https://github.com/chammoru/Q1View/compare/v2.8.10...HEAD
+[2.8.10]: https://github.com/chammoru/Q1View/compare/v2.8.9...v2.8.10
 [2.8.9]: https://github.com/chammoru/Q1View/compare/v2.8.8...v2.8.9
 [2.8.8]: https://github.com/chammoru/Q1View/compare/v2.8.7...v2.8.8
 [2.8.7]: https://github.com/chammoru/Q1View/compare/v2.8.6...v2.8.7
