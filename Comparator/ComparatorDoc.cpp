@@ -119,14 +119,7 @@ CComparatorDoc::CComparatorDoc()
 CComparatorDoc::~CComparatorDoc()
 {
 	mSequenceWorkers.Stop();
-	// Ask both scan threads to stop before waiting for either. Otherwise the base
-	// scan starts measuring another frame while the LPIPS thread finishes its
-	// inference, and exit has to wait for that frame as well.
-	if (mLpipsScanThread) mLpipsScanThread->requestExit();
-	mFileScanThread->requestExit();
-	StopLpipsScanThread();
-
-	mFileScanThread->requestExitAndWait();
+	StopScanThreads();
 
 	for (int i = 0; i < IMG_VIEW_MAX; i++) {
 		delete mFileChangeNotiThreads[i];
@@ -395,8 +388,7 @@ bool CComparatorDoc::PollSequences()
 
 void CComparatorDoc::StopAnalysis()
 {
-	StopLpipsScanThread();
-	mFileScanThread->requestExitAndWait();
+	StopScanThreads();
 	mFileScanThread->cancelCurrent();
 	// Completed unchanged pairs remain visible. Cancelled/error work must be
 	// resubmitted even when its displayed frame/ROI key has not changed.
@@ -1019,13 +1011,18 @@ bool CComparatorDoc::IsLpipsScanRunning() const
 	return mLpipsScanThread != nullptr && mLpipsScanThread->isRunning();
 }
 
-void CComparatorDoc::StopLpipsScanThread()
+void CComparatorDoc::StopScanThreads()
 {
+	// Signal both before waiting so the base scan can stop while LPIPS finishes
+	// its current inference. Keep the base scanner alive until LPIPS exits.
+	if (mLpipsScanThread) mLpipsScanThread->requestExit();
+	mFileScanThread->requestExit();
 	if (mLpipsScanThread) {
 		mLpipsScanThread->requestExitAndWait();
 		delete mLpipsScanThread;
 		mLpipsScanThread = nullptr;
 	}
+	mFileScanThread->requestExitAndWait();
 }
 
 void CComparatorDoc::SelectMetric(int metricIdx)

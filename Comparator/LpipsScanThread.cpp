@@ -108,6 +108,10 @@ bool LpipsScanThread::threadLoop()
 				if (!m_baseScanner->isScanRunning()) {
 					if (m_baseScanner->isFrameParsed(frameID, t))
 						break;
+					// Both scans are asked to stop together, this one first, so a base
+					// scan that stopped on request is not an error.
+					if (exitPending())
+						goto cleanup;
 					m_baseScanner->setPairError(t, _T("Error: base frame unavailable"), m_metricIdx);
 					break;
 				}
