@@ -9,6 +9,23 @@ on:
       - 'docs/**'
       - 'LICENSE'
       - '.gitignore'
+      # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
+      - 'Viewer/**'
+      - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
+      - 'Tests/*.vcxproj'
+      - 'Tests/ComparerTypographyIntegrationTests.cpp'
+      - 'Tests/GalleryIntegrationTests.cpp'
+      - 'Tests/GalleryLayoutTests.cpp'
+      - 'Tests/HdrToneMapTests.cpp'
+      - 'Tests/ImageScalingTests.cpp'
+      - 'Tests/VideoOrientationTests.cpp'
+      - 'Tests/VideoSeekWorkerTests.cpp'
+      - 'Tests/ViewerDirectoryTests.cpp'
+      - 'Tests/WindowsUiTypographyTests.cpp'
+      - 'Tests/fixtures/*.mp4'
   pull_request:
     branches:
       - master
@@ -17,6 +34,23 @@ on:
       - 'docs/**'
       - 'LICENSE'
       - '.gitignore'
+      # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
+      - 'Viewer/**'
+      - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
+      - 'Tests/*.vcxproj'
+      - 'Tests/ComparerTypographyIntegrationTests.cpp'
+      - 'Tests/GalleryIntegrationTests.cpp'
+      - 'Tests/GalleryLayoutTests.cpp'
+      - 'Tests/HdrToneMapTests.cpp'
+      - 'Tests/ImageScalingTests.cpp'
+      - 'Tests/VideoOrientationTests.cpp'
+      - 'Tests/VideoSeekWorkerTests.cpp'
+      - 'Tests/ViewerDirectoryTests.cpp'
+      - 'Tests/WindowsUiTypographyTests.cpp'
+      - 'Tests/fixtures/*.mp4'
   workflow_dispatch:
 
 permissions:
@@ -37,6 +71,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check cross-platform path filters
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-paths"
+          python="$RUNNER_TEMP/ci-paths/bin/python"
+          "$python" -m pip install PyYAML==6.0.3
+          "$python" build/check_ci_paths.py
 
       - name: Configure
         run: cmake -S . -B build -DQ1VIEW_BUILD_SMOKE_TEST=ON
