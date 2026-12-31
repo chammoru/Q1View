@@ -22,6 +22,7 @@
 #include <share.h>
 #include <cmath>
 #include <functional>
+#include <set>
 #include "WindowsUiPaintTestProbe.h"
 
 namespace {
@@ -65,16 +66,18 @@ std::vector<DWORD> Pixels(HWND window) {
 
 struct RawTimelineFixture {
 	CString path;
-	explicit RawTimelineFixture(int count, int delta=0, bool rgb=false, int width=16, int height=16) {
+	// Flat grey frames that differ in one byte: BYTE(i*step+delta) at offset. format names another layout of the same size.
+	explicit RawTimelineFixture(int count, int delta=0, bool rgb=false, int width=16, int height=16,
+		const wchar_t* format=nullptr, size_t offset=0, int step=1) {
 		wchar_t folder[MAX_PATH], name[MAX_PATH];
 		Check(GetTempPathW(MAX_PATH,folder) && GetTempFileNameW(folder,L"Q1T",0,name), "temporary timeline fixture allocated");
-		CString suffix; suffix.Format(L"_%dx%d_%s.%s",width,height,rgb ? L"rgb888" : L"yuv420",rgb ? L"rgb" : L"yuv");
+		CString suffix; suffix.Format(L"_%dx%d_%s.%s",width,height,format ? format : rgb ? L"rgb888" : L"yuv420",rgb ? L"rgb" : L"yuv");
 		path = CString(name)+suffix;
 		DeleteFileW(name);
 		FILE* file = nullptr; Check(_wfopen_s(&file,path,L"wb")==0 && file, "RAW timeline fixture opened");
 		std::vector<BYTE> pixels(rgb ? size_t(width)*height*3 : size_t(width)*height*3/2,128);
 		bool written = true;
-		for (int i=0;i<count;++i) { pixels[0]=BYTE(i+delta); written = written && fwrite(pixels.data(),1,pixels.size(),file)==pixels.size(); }
+		for (int i=0;i<count;++i) { pixels[offset]=BYTE(i*step+delta); written = written && fwrite(pixels.data(),1,pixels.size(),file)==pixels.size(); }
 		written = fclose(file)==0 && written; Check(written,"RAW timeline frames generated");
 	}
 	~RawTimelineFixture() { DeleteFileW(path); }
@@ -181,6 +184,15 @@ void CheckCurrentRequestIsolation(CComparatorDoc* doc) {
 	auto spare = recycling.takeSpare(0);
 	Check(spare && spare->rgbBuf == reference && !recycling.takeSpare(0),
 		"last consumer returns the reference buffer exactly once");
+	// The request is finished, but something else still reads its reference snapshot.
+	FileScanThread holding(doc);
+	auto finished = TestCurrentRequest(doc,107,2);
+	const auto held = finished->sources[0];
+	const auto* target = finished->sources[1].get();
+	holding.queueCurrent(std::move(finished));
+	holding.threadLoop();
+	Check(!holding.takeSpare(0) && holding.takeSpare(1).get() == target,
+		"a snapshot still referenced outside its finished request is not offered for reuse");
 }
 
 void CheckFooterAlignment(CComparatorDoc* doc) {
@@ -1104,6 +1116,45 @@ int RunComparerTypographyTests() {
 			doc->SelectMetric(2); WaitForAnalysis(doc);
 			Check(doc->mFileScanThread->summary(2).metricError[2].IsEmpty(),"reselecting a backend clears stale failure state while retaining valid cached scores");
 			doc->SelectMetric(0); doc->mHasSelection=false; doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
+		}
+		{
+			// Only byte 0 of the Y plane changes, by a different amount every frame, so a reused snapshot that kept
+			// the YUV420 conversion of an earlier NV12/NV21 frame publishes that earlier frame's score.
+			RawTimelineFixture a(8,0,false,18,10), bSource(8,40,false,18,10,L"nv12",0,9), dSource(8,90,false,18,10,L"nv21",0,13);
+			Check(doc->OpenMultiFiles({a.path,bSource.path,dSource.path}),"NV12 and NV21 sources open against a YUV420 reference"); WaitForAnalysis(doc);
+			Check(doc->PairStrategy(1)==doc->mYuvCompare && doc->PairStrategy(2)==doc->mYuvCompare &&
+				doc->mPane[1].csc2yuv420 && doc->mPane[2].csc2yuv420,"NV12 and NV21 pairs are converted to YUV420 for native comparison");
+			std::set<CString> seen; bool current=true;
+			for (int frame : {1,2,3,4,5,6,7,0}) {
+				doc->SetScenes(frame); WaitForAnalysis(doc);
+				for (int target=1;target<3;++target) {
+					CString direct; doc->PairStrategy(target)->CalMetrics(doc->mPane,doc->mPane+target,0,direct); direct.Replace(_T("inf"),_T("\x221e"));
+					current = current && doc->mPairResults[target-1].full==direct && seen.insert(direct).second;
+				}
+			}
+			Check(current,"reused NV12/NV21 snapshots are converted again for every displayed frame");
+			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
+		}
+		{
+			// Width 18 pads each BGR row to 20 pixels. Only the last pixel of the last row changes, inside the ROI, so a
+			// snapshot copied without the row padding loses it.
+			const size_t lastByte=size_t(18)*10*3-1;
+			RawTimelineFixture a(8,0,true,18,10,nullptr,lastByte), cSource(8,40,true,18,10,nullptr,lastByte,9);
+			doc->mHasSelection=true; doc->mSelStart=CPoint(10,2); doc->mSelCur=CPoint(17,9);
+			Check(doc->OpenMultiFiles({a.path,cSource.path}),"RGB sources whose width is not a multiple of four open"); WaitForAnalysis(doc);
+			const size_t stride=size_t(ROUNDUP_DWORD(doc->mW))*3, lastRow=stride*(doc->mH-1);
+			Check(doc->PairStrategy(1)==doc->mRgbCompare && doc->mW==18 && doc->mH==10 && stride==60,"RGB pair whose width is not a multiple of four uses a padded BGR stride");
+			std::set<CString> seen; bool whole=true;
+			for (int frame : {1,2,3,4,5,6,7,0}) {
+				doc->SetScenes(frame); WaitForAnalysis(doc);
+				CString direct; doc->PairStrategy(1)->CalMetrics(doc->mPane,doc->mPane+1,0,direct); direct.Replace(_T("inf"),_T("\x221e"));
+				CString crop; crop.Format(_T("crop 8x8 %s"),doc->PairStrategy(1)->CropScore(doc->mPane,doc->mPane+1,METRIC_PSNR_IDX,10,2,17,9).GetString());
+				crop.Replace(_T("inf"),_T("\x221e"));
+				whole = whole && memcmp(doc->mPane[0].rgbBuf+lastRow,doc->mPane[1].rgbBuf+lastRow,size_t(doc->mW)*3)!=0 &&
+					doc->mPairResults[0].full==direct && doc->mPairResults[0].roi==crop && seen.insert(direct).second && seen.insert(crop).second;
+			}
+			Check(whole,"reused RGB snapshots with padded rows keep the last row for full-frame and ROI scores");
+			doc->mHasSelection=false; doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		fprintf(report, "Actual window DPI: %u; OS text factor: %.3f\n", q1view::WindowsUiDpi(frame->m_hWnd), q1view::WindowsUiSettings().Scale());
 		fprintf(report, "ALL COMPARER TYPOGRAPHY CHECKS PASSED\n"); fclose(report); return 0;
