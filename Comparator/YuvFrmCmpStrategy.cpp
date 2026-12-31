@@ -39,7 +39,8 @@ BYTE *YuvFrmCmpStrategy::ConvertToYuv420(SQPane *pane, int w, int h)
 }
 
 void YuvFrmCmpStrategy::RecordMetrics(BYTE *a, BYTE *b,
-									  double metrics[METRIC_COUNT][QPLANES]) const
+									  double metrics[METRIC_COUNT][QPLANES],
+									  const std::function<bool()> &cancelled) const
 {
 	int bufOffset2 = 0, bufOffset3 = 0;
 	qimage_yuv420_load_info(mW, mH, &bufOffset2, &bufOffset3);
@@ -54,8 +55,11 @@ void YuvFrmCmpStrategy::RecordMetrics(BYTE *a, BYTE *b,
 		if (qminfo->lazy || qminfo->measure == NULL)
 			continue;
 
+		if (cancelled()) return;
 		metric[0] = qminfo->measure(a, b, mW, mH, mW, 1);
+		if (cancelled()) return;
 		metric[1] = qminfo->measure(a + bufOffset2, b + bufOffset2, chroma_w, chroma_h, chroma_w, 1);
+		if (cancelled()) return;
 		metric[2] = qminfo->measure(a + bufOffset3, b + bufOffset3, chroma_w, chroma_h, chroma_w, 1);
 	}
 }
@@ -126,7 +130,8 @@ CString YuvFrmCmpStrategy::CropScore(ComparatorPane *paneA, ComparatorPane *pane
 
 void YuvFrmCmpStrategy::DiffNMetrics(SQPane *paneA, SQPane *paneB,
 									 double metrics[METRIC_COUNT][QPLANES],
-									 list<RLC> rlc[QPLANES]) const
+									 list<RLC> rlc[QPLANES],
+									 const std::function<bool()> &cancelled) const
 {
 	BYTE *a, *b;
 
@@ -143,7 +148,7 @@ void YuvFrmCmpStrategy::DiffNMetrics(SQPane *paneA, SQPane *paneB,
 	QCalRLC(a + bufOffset2, b + bufOffset2, chroma_w, chroma_h, chroma_w, 1, &rlc[1]);
 	QCalRLC(a + bufOffset3, b + bufOffset3, chroma_w, chroma_h, chroma_w, 1, &rlc[2]);
 
-	RecordMetrics(a, b, metrics);
+	RecordMetrics(a, b, metrics, cancelled);
 }
 
 void YuvFrmCmpStrategy::AllocBuffer(SQPane *paneL, SQPane *paneR) const
