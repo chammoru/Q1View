@@ -12,6 +12,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
       - 'Tests/*.vcxproj'
       - 'Tests/ComparerTypographyIntegrationTests.cpp'
       - 'Tests/GalleryIntegrationTests.cpp'
@@ -34,6 +37,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
       - 'Tests/*.vcxproj'
       - 'Tests/ComparerTypographyIntegrationTests.cpp'
       - 'Tests/GalleryIntegrationTests.cpp'

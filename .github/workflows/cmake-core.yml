@@ -12,6 +12,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
       - 'Tests/*.vcxproj'
       - 'Tests/ComparerTypographyIntegrationTests.cpp'
       - 'Tests/GalleryIntegrationTests.cpp'
@@ -34,6 +37,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'installer/**'
+      - 'Tests/SharedThemeTestWriter.h'
+      - 'Tests/WindowsUiPaintTestProbe.h'
       - 'Tests/*.vcxproj'
       - 'Tests/ComparerTypographyIntegrationTests.cpp'
       - 'Tests/GalleryIntegrationTests.cpp'
@@ -65,6 +71,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check cross-platform path filters
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 -m pip install PyYAML==6.0.3
+          python3 build/check_ci_paths.py
 
       - name: Configure
         run: cmake -S . -B build -DQ1VIEW_BUILD_SMOKE_TEST=ON

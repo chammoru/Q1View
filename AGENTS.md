@@ -46,9 +46,11 @@ Store submission.
 
 ## Pull request CI policy
 
-- For Windows-only changes, check the applicable Windows jobs only (Build Windows x64, Gallery validation when triggered, and any other relevant Windows jobs). Do not wait for unrelated Linux or macOS jobs. Never bypass required checks or merge without authorization.
+- Classify changes by actual consumers first, then compare expected and observed checks. A skipped workflow is not proof of Windows-only scope. For Windows-only PRs, verify Build Windows x64 and all applicable Windows jobs, including Gallery validation for its inputs.
+- Do not wait for unrelated pending Linux or macOS jobs on Windows-only PRs. Report any failed or cancelled check and assess its relevance before merging. Never bypass required checks or merge without authorization.
 - For shared code, Qt, CMake, CI changes, mixed changes or uncertain scope, verify all affected platforms. Treat missing expected checks as unresolved, not as passes.
 - Keep the Windows-only exclusions in both triggers of cmake-core.yml and viewer-qt.yml in sync. Check CMake sources and fixture consumers before extending them. Never exclude Tests or QVisionCore wholesale.
+- Run `python build/check_ci_paths.py` (PyYAML) after changing filters. Do not make checks from path-filtered workflows mandatory; a skipped workflow may never report a result.
 - This policy does not change release verification or tagging requirements.
 
 ## Changelog and release notes
