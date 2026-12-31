@@ -23,6 +23,7 @@
 #include <share.h>
 #include <cmath>
 #include <functional>
+#include <random>
 #include <set>
 #include "WindowsUiPaintTestProbe.h"
 
@@ -218,6 +219,16 @@ void CheckMetricCancellation(CComparatorDoc* doc) {
 		worker.queueCurrent(request); worker.threadLoop();
 		Check(stopping.reached && !worker.copyCurrent(1,1,result),"a stop reaches a frame comparison in progress and its result is dropped");
 	}
+	{
+		FileScanThread worker(doc);
+		StopDuringMetricStrategy stopping; stopping.Setup(doc->mW,doc->mH); stopping.worker=&worker;
+		auto* const strategy=doc->mPairStrategies[0];
+		doc->mPairStrategies[0]=&stopping; worker.setup(); doc->mPairStrategies[0]=strategy;
+		const bool ready=worker.readyToRun()==SMP_OK;
+		worker.threadLoop();
+		Check(ready && stopping.reached && !worker.isFrameParsed(0) && !worker.summary(1).parsed,
+			"a stop reaches the frame comparison of the sequence scan, which stores nothing of that frame");
+	}
 	// Every plane is a place to stop, and offering to stop does not change what is measured.
 	for (int target:{1,2}) {
 		constexpr double untouched=-1000;
@@ -238,6 +249,35 @@ void CheckMetricCancellation(CComparatorDoc* doc) {
 		}
 		Check(exact,"a frame comparison stops before the next plane and keeps the planes it has measured");
 	}
+}
+
+// Stops the sequence scan at many different moments. Wherever a stop falls, also between two pairs of one frame, the next
+// run has to compare that frame for the pairs that missed it; otherwise they never finish.
+void CheckStoppedScanCompletes(CComparatorDoc* doc) {
+	doc->StopAnalysis();
+	FileScanThread worker(doc);
+	std::mt19937 random(171);
+	LARGE_INTEGER frequency,now; QueryPerformanceFrequency(&frequency);
+	bool complete=true;
+	const auto finished=[&] {
+		for (int target:doc->ComparisonTargets()) {
+			const auto summary=worker.summary(target);
+			complete=complete && summary.error.IsEmpty() && summary.parsed==summary.eligible;
+		}
+	};
+	worker.setup();
+	// The time limit only ends the stops on a busy machine; the last scan is then left alone to finish.
+	const ULONGLONG end=GetTickCount64()+3000;
+	for (int stops=0;stops<600 && GetTickCount64()<end;++stops) {
+		if (!worker.hasWork()) { finished(); worker.setup(); }
+		worker.ensureRunning();
+		QueryPerformanceCounter(&now);
+		const LONGLONG until=now.QuadPart+frequency.QuadPart*(random()%800)/1000000;
+		while (now.QuadPart<until) { YieldProcessor(); QueryPerformanceCounter(&now); }
+		worker.requestExit(); worker.requestExitAndWait();
+	}
+	worker.ensureRunning(); worker.join(); finished();
+	Check(complete,"a sequence scan stopped at any moment later compares every frame of every pair");
 }
 
 // Lets |skip| LPIPS inferences run and holds the next one right before it starts until a stop reaches it, so that the
@@ -279,14 +319,22 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 	doc->StopAnalysis();
 	const double expected=score(1,nullptr);
 	{
-		LpipsCancelToken before,during,next;
+		LpipsCancelToken before,preparing,during,next;
 		before.cancel();
-		engine.runProbe=[&](const LpipsCancelToken*) { during.cancel(); };
+		bool started=false,published=false;
+		engine.prepareProbe=[&](const LpipsCancelToken*) { preparing.cancel(); };
+		engine.runProbe=[&](const LpipsCancelToken*) { started=true; };
+		const double prepared=score(1,&preparing);
+		engine.prepareProbe=nullptr;
+		Check(std::isnan(prepared) && !started,"a stop while the images are prepared keeps the LPIPS inference from starting");
+		engine.runProbe=[&](const LpipsCancelToken* token) { published=token->published(); during.cancel(); };
 		const double interrupted=score(1,&during);
 		engine.runProbe=nullptr;
 		Check(std::isfinite(expected) && std::isnan(interrupted) && std::isnan(score(1,&during)) && std::isnan(score(1,&before)),
 			"a stop ends the LPIPS inference about to run and every later one with the same token");
 		Check(score(1,&next)==expected,"an ended LPIPS inference leaves the model usable for the next token");
+		Check(published && !preparing.published() && !during.published() && !next.published(),
+			"a token knows the run options only while its inference runs");
 	}
 	{
 		HeldInference probe(doc,1);
@@ -310,10 +358,20 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 		Check(worker.copyCurrent(1,2,result) && result.state==_T("Ready") && result.full==text,"the base scan measures LPIPS again after a stop");
 	}
 	{
-		// Both workers want the engine: one is held inside it and the other one waits for it or is about to.
+		HeldInference probe(doc,1); // The full frame is measured, the inference of the selection is held.
+		FileScanThread worker(doc);
+		PairCurrentResult result;
+		auto request=TestCurrentRequest(doc,3,2); request->metric=2;
+		request->hasRoi=true; request->r=request->b=7;
+		worker.queueCurrent(request); worker.ensureRunning(); probe.Wait(); worker.requestExit(); worker.requestExitAndWait();
+		Check(probe.Ended() && !worker.copyCurrent(1,3,result),"stopping the base scan ends its LPIPS measurement of the selection too");
+	}
+	{
+		// Both workers want the engine: one is held inside it and the other one waits for it or is about to. The other one
+		// may still get in if this thread is interrupted between its two requests; it is then ended by the second one.
 		HeldInference probe(doc);
 		doc->SelectMetric(2); probe.Wait(); doc->SelectMetric(METRIC_PSNR_IDX);
-		Check(probe.Ended() && !doc->IsLpipsScanRunning() && stored()==1,"switching the metric does not wait for an LPIPS inference in flight");
+		Check(probe.held && !probe.missed && !doc->IsLpipsScanRunning() && stored()==1,"switching the metric does not wait for an LPIPS inference in flight");
 	}
 	doc->SelectMetric(2); WaitForAnalysis(doc,30000);
 	bool complete=true;
@@ -324,6 +382,44 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 			scanner->copyMetrics(0,2,cached,target) && fabs(cached[0]-score(target,nullptr))<1e-6;
 	}
 	Check(complete,"an LPIPS scan stopped in flight restarts and completes with the directly measured scores");
+}
+
+// Half of a one-pixel margin rounds down to none, so the image starts in the corner of a canvas that is one pixel larger.
+// Painting it has to end with the image: the offset table has no entries for the last column and row of that canvas.
+void CheckOnePixelMargin(CComparatorDoc* doc) {
+	constexpr int width=32,height=32;
+	constexpr BYTE unused=0x7f;
+	auto* view=doc->mPane[0].pView;
+	const float n=doc->mN,xOff=doc->mXOff,yOff=doc->mYOff;
+	const int savedDoc[]={doc->mWDst,doc->mHDst};
+	const int savedView[]={view->mWClient,view->mHClient,view->mWCanvas,view->mHCanvas};
+	const bool interpolate=doc->mInterpol;
+	// A table for twice the size, so that the entries after the image exist here and can be recognized.
+	doc->mN=float(width)/doc->mW; doc->mWDst=2*width; doc->mHDst=2*height; doc->mPreN=0; view->EnsureNnOffsetBuf(doc);
+	doc->mWDst=width; doc->mHDst=height;
+	view->mWClient=view->mWCanvas=width+1; view->mHCanvas=height+1; view->mHClient=view->mHCanvas+view->mRcControls.bottom;
+	view->DeterminDestOriginCoord(doc);
+	const int stride=ROUNDUP_DWORD(doc->mW)*3;
+	const BYTE image[3]={1,2,3};
+	BYTE canvas[3]; q1view::FillWindowsUiCanvasBgr(canvas,sizeof(canvas));
+	std::vector<BYTE> pixels(size_t(stride)*doc->mH*2,200);
+	for (int y=0;y<doc->mH;++y) for (int x=0;x<doc->mW;++x) memcpy(&pixels[size_t(y)*stride+x*3],image,3);
+	bool exact=view->mXDst==0 && view->mYDst==0;
+	for (bool smooth:{false,true}) {
+		q1::GridInfo grid;
+		doc->mInterpol=smooth;
+		view->ScaleRgbBuf(doc,pixels.data(),grid);
+		for (int y=0;y<=height;++y) for (int x=0;x<=width;++x)
+			exact=exact && !memcmp(view->mRgbBuf+(size_t(y)*ROUNDUP_DWORD(view->mWClient)+x)*3,x<width && y<height ? image : canvas,3);
+	}
+	Check(exact,"a canvas one pixel larger than the scaled image keeps its background in the last column and row");
+	doc->mNnOffsetXBorderFlag[width]=doc->mNnOffsetYBorderFlag[height]=unused;
+	view->DrawHighZoomCells(doc,doc->mPane);
+	const bool untouched=doc->mNnOffsetXBorderFlag[width]==unused && doc->mNnOffsetYBorderFlag[height]==unused;
+	doc->mN=n; doc->mWDst=savedDoc[0]; doc->mHDst=savedDoc[1]; doc->mInterpol=interpolate; doc->mPreN=0;
+	view->mWClient=savedView[0]; view->mHClient=savedView[1]; view->mWCanvas=savedView[2]; view->mHCanvas=savedView[3];
+	doc->mXOff=xOff; doc->mYOff=yOff; view->DeterminDestOriginCoord(doc);
+	Check(untouched,"enlarged pixel cells on such a canvas end with the image too");
 }
 
 void CheckFooterAlignment(CComparatorDoc* doc) {
@@ -1114,6 +1210,7 @@ int RunComparerTypographyTests() {
 				SameCurrentResult(doc->mPairResults[0],beforeB) && scanner->currentMeasureCount(1)==countB,
 				"back-to-back independent C/D seeks finish both current results without recalculating B");
 			CheckCurrentRequestIsolation(doc);
+			CheckStoppedScanCompletes(doc);
 			doc->RefreshSelectionMetric(); WaitForAnalysis(doc);
 			unsigned long long beforeReferenceCounts[3];
 			for (int target=1;target<4;++target) beforeReferenceCounts[target-1]=scanner->currentMeasureCount(target);
@@ -1205,6 +1302,7 @@ int RunComparerTypographyTests() {
 				Check(doc->mPairResults[target-1].full==direct,"mixed-mode background current result equals direct native strategy result");
 			}
 			CheckMetricCancellation(doc);
+			CheckOnePixelMargin(doc);
 			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{

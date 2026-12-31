@@ -9,6 +9,8 @@ FileScanThread::~FileScanThread() { requestExitAndWait(); }
 
 void FileScanThread::requestExit()
 {
+	// First the flag, then the token: a worker whose inference was ended must find that it was asked to stop, or it
+	// would take the missing score for an error.
 	SThread::requestExit();
 	mCancelToken->cancel();
 }
@@ -148,6 +150,9 @@ bool FileScanThread::threadLoop()
 						else mSummary[t-1].metricError[m]=_T("Error: metric unavailable for decoded frame");
 					}
 			}
+			// The loops above also end when a stop arrives between two sources or two pairs. The next run has to come
+			// back to this frame for the pairs that have not compared it.
+			if (exitPending()) return false;
 			SMutex::Autolock lock(mFrmCmpInfoLock);
 			++mCurFrameID;
 		}
