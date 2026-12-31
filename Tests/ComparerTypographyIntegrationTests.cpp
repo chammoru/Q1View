@@ -384,6 +384,44 @@ void CheckLpipsCancellation(CComparatorDoc* doc,const std::vector<CString>& sour
 	Check(complete,"an LPIPS scan stopped in flight restarts and completes with the directly measured scores");
 }
 
+// Half of a one-pixel margin rounds down to none, so the image starts in the corner of a canvas that is one pixel larger.
+// Painting it has to end with the image: the offset table has no entries for the last column and row of that canvas.
+void CheckOnePixelMargin(CComparatorDoc* doc) {
+	constexpr int width=32,height=32;
+	constexpr BYTE unused=0x7f;
+	auto* view=doc->mPane[0].pView;
+	const float n=doc->mN,xOff=doc->mXOff,yOff=doc->mYOff;
+	const int savedDoc[]={doc->mWDst,doc->mHDst};
+	const int savedView[]={view->mWClient,view->mHClient,view->mWCanvas,view->mHCanvas};
+	const bool interpolate=doc->mInterpol;
+	// A table for twice the size, so that the entries after the image exist here and can be recognized.
+	doc->mN=float(width)/doc->mW; doc->mWDst=2*width; doc->mHDst=2*height; doc->mPreN=0; view->EnsureNnOffsetBuf(doc);
+	doc->mWDst=width; doc->mHDst=height;
+	view->mWClient=view->mWCanvas=width+1; view->mHCanvas=height+1; view->mHClient=view->mHCanvas+view->mRcControls.bottom;
+	view->DeterminDestOriginCoord(doc);
+	const int stride=ROUNDUP_DWORD(doc->mW)*3;
+	const BYTE image[3]={1,2,3};
+	BYTE canvas[3]; q1view::FillWindowsUiCanvasBgr(canvas,sizeof(canvas));
+	std::vector<BYTE> pixels(size_t(stride)*doc->mH*2,200);
+	for (int y=0;y<doc->mH;++y) for (int x=0;x<doc->mW;++x) memcpy(&pixels[size_t(y)*stride+x*3],image,3);
+	bool exact=view->mXDst==0 && view->mYDst==0;
+	for (bool smooth:{false,true}) {
+		q1::GridInfo grid;
+		doc->mInterpol=smooth;
+		view->ScaleRgbBuf(doc,pixels.data(),grid);
+		for (int y=0;y<=height;++y) for (int x=0;x<=width;++x)
+			exact=exact && !memcmp(view->mRgbBuf+(size_t(y)*ROUNDUP_DWORD(view->mWClient)+x)*3,x<width && y<height ? image : canvas,3);
+	}
+	Check(exact,"a canvas one pixel larger than the scaled image keeps its background in the last column and row");
+	doc->mNnOffsetXBorderFlag[width]=doc->mNnOffsetYBorderFlag[height]=unused;
+	view->DrawHighZoomCells(doc,doc->mPane);
+	const bool untouched=doc->mNnOffsetXBorderFlag[width]==unused && doc->mNnOffsetYBorderFlag[height]==unused;
+	doc->mN=n; doc->mWDst=savedDoc[0]; doc->mHDst=savedDoc[1]; doc->mInterpol=interpolate; doc->mPreN=0;
+	view->mWClient=savedView[0]; view->mHClient=savedView[1]; view->mWCanvas=savedView[2]; view->mHCanvas=savedView[3];
+	doc->mXOff=xOff; doc->mYOff=yOff; view->DeterminDestOriginCoord(doc);
+	Check(untouched,"enlarged pixel cells on such a canvas end with the image too");
+}
+
 void CheckFooterAlignment(CComparatorDoc* doc) {
 	auto* frame=static_cast<CMainFrame*>(AfxGetMainWnd());
 	auto* info=doc->mFrmInfoView;
@@ -1264,6 +1302,7 @@ int RunComparerTypographyTests() {
 				Check(doc->mPairResults[target-1].full==direct,"mixed-mode background current result equals direct native strategy result");
 			}
 			CheckMetricCancellation(doc);
+			CheckOnePixelMargin(doc);
 			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{
