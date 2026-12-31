@@ -759,8 +759,8 @@ struct IndexSpec {
 	uint32_t decodeStep = 0;                   // decode duration of every sample, when it is not `step`
 	long oddAt = -1;                           // one sample whose decode duration is `oddStep` instead
 	uint32_t oddStep = 0;
-	long startDelay = 0;                       // reorder delay beyond what the leading frames need; below zero
-	                                           // presentation starts before decoding (ctts version 1)
+	long startDelay = 0;                       // frames added to the reorder delay the leading frames need;
+	                                           // below zero some frames are shown before they are decoded
 	bool editList = true;                      // without one, presentation starts later by the whole delay
 	bool rollGroup = false, syncGroup = false; // sample group descriptions, written in this order
 	bool strayTail = false;                    // four bytes after the last box of the sample table
@@ -803,7 +803,7 @@ std::filesystem::path writeIndex(const IndexSpec& spec)
 	for (uint32_t i = 0; i < count; ++i)
 		offsets += be(1) + be(uint32_t(int64_t(shown[i]) * spec.step + delay - decode[i]));
 	std::string table = box("stts", be(0) + be(count) + durations) +
-		box("ctts", be(delay < 0 ? 1u << 24 : 0) + be(count) + offsets) + box("stss", be(0) + be(syncCount) + sync);
+		box("ctts", be(spec.startDelay < 0 ? 1u << 24 : 0) + be(count) + offsets) + box("stss", be(0) + be(syncCount) + sync);
 	if (spec.rollGroup) table += box("sgpd", be(1u << 24) + "roll" + be(2) + be(1) + std::string(2, '\0'));
 	if (spec.syncGroup) table += box("sgpd", be(1u << 24) + "sync" + be(1) + be(1) + std::string(1, '\x15'));
 	if (spec.strayTail) table += std::string(4, '\0');
