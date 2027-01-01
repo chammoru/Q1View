@@ -1,0 +1,24 @@
+name: Intel macOS HEIF decoders
+description: Restore or build the pinned decoder-only libraries for both Qt workflows
+runs:
+  using: composite
+  steps:
+    - name: Restore decoder prefix
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/q1view-codecs
+        key: qt-codecs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build/qt-macos-codecs.sh') }}
+    - name: Build HEVC and AV1 decoders
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if ! command -v nasm >/dev/null; then
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install nasm
+        fi
+        bash build/qt-macos-codecs.sh "$RUNNER_TEMP/q1view-codecs"
+    - name: Select the decoder prefix
+      shell: bash
+      run: |
+        test -f "$RUNNER_TEMP/q1view-codecs/lib/libheif.dylib"
+        echo "Q1VIEW_HEIF_ROOT=$RUNNER_TEMP/q1view-codecs" >> "$GITHUB_ENV"

@@ -12,6 +12,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'QVisionCore/VideoTimeline.cpp'
+      - 'QVisionCore/VideoSeekWorker.h'
+      - 'QVisionCore/QCvUtil.h'
       - 'installer/**'
       - 'Tests/SharedThemeTestWriter.h'
       - 'Tests/WindowsUiPaintTestProbe.h'
@@ -37,6 +40,9 @@ on:
       # Windows-only MFC apps and tests. Keep both triggers and both CMake workflows in sync.
       - 'Viewer/**'
       - 'Comparator/**'
+      - 'QVisionCore/VideoTimeline.cpp'
+      - 'QVisionCore/VideoSeekWorker.h'
+      - 'QVisionCore/QCvUtil.h'
       - 'installer/**'
       - 'Tests/SharedThemeTestWriter.h'
       - 'Tests/WindowsUiPaintTestProbe.h'

@@ -45,7 +45,7 @@ jobs:
           cache: true
 
       # HEIF/HEIC/AVIF decode needs libheif. install-qt-action does not ship it,
-      # so each runner provides it: apt/brew on Unix, and the prebuilt
+      # so each runner provides it: apt on Linux, a cached decoder build on macOS, and the prebuilt
       # "decode-av1" root the Windows product already publishes (see
       # Q1ViewHeif.props / heif-dependency.yml).
       - name: Install libheif (Linux)
@@ -54,14 +54,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libheif-dev
 
-      - name: Install libheif (macOS)
+      - name: Restore or build HEIF decoders (macOS)
         if: runner.os == 'macOS'
-        run: |
-          # --overwrite does not propagate to dependencies. The Intel runner
-          # already has Python framework links such as /usr/local/bin/idle3.15.
-          brew install --overwrite python@3.15
-          brew install libheif
-          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
+        uses: ./.github/actions/qt-macos-codecs
 
       - name: Restore libheif (Windows)
         if: runner.os == 'Windows'
@@ -107,23 +102,7 @@ jobs:
       - name: Package viewer (macOS)
         if: runner.os == 'macOS'
         shell: bash
-        run: |
-          set -euxo pipefail
-
-          package="package/${{ matrix.asset_name }}"
-          mkdir -p "${package}"
-
-          app_path="$(find build -type d -name q1view_viewer_qt.app | head -n 1)"
-          if [[ -z "${app_path}" ]]; then
-            echo "q1view_viewer_qt.app was not found"
-            exit 1
-          fi
-
-          macdeployqt "${app_path}" -verbose=1
-          cp -R "${app_path}" "${package}/"
-          cp assets/fonts/Pretendard-LICENSE.txt "${package}/q1view_viewer_qt.app/Contents/Resources/"
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "${package}/q1view_viewer_qt.app" "dist/${{ matrix.asset_name }}.zip"
+        run: bash build/qt-macos-package.sh "dist/${{ matrix.asset_name }}.zip"
 
       - name: Package viewer (Linux AppImage)
         if: runner.os == 'Linux'
@@ -188,16 +167,17 @@ jobs:
           xvfb-run -a "${appimage}" --selftest --raw --width 16 --height 16 \
             --format yuv420 Tests/fixtures/raw/gradient_16x16.yuv420
 
-      - name: Verify packaged app (Windows/macOS)
-        if: runner.os != 'Linux'
+      - name: Verify packaged app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash build/qt-macos-verify.sh "dist/${{ matrix.asset_name }}.zip"
+
+      - name: Verify packaged app (Windows)
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $pkg = "package/${{ matrix.asset_name }}"
-          if ($env:RUNNER_OS -eq "Windows") {
-            $bin = Join-Path $pkg "q1view_viewer_qt.exe"
-          } else {
-            $bin = Join-Path $pkg "q1view_viewer_qt.app/Contents/MacOS/q1view_viewer_qt"
-          }
+          $bin = Join-Path $pkg "q1view_viewer_qt.exe"
           if (-not (Test-Path $bin)) { throw "packaged binary not found: $bin" }
           function Invoke-SelfTest($AppArgs) {
             $p = Start-Process -FilePath $bin -ArgumentList $AppArgs -PassThru -NoNewWindow
