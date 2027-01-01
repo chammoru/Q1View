@@ -159,7 +159,7 @@ bool RawFrmSrc::FillSceneBuf(BYTE* origBuf)
 		mSrcCscInfo->csc2rgb888(matSrcTemp.ptr(),
 			mResizeBuf,
 			mResizeBuf + bufOffset2,
-			mResizeBuf + bufOffset3, ROUNDUP_DWORD(mSrcW), mSrcW, mSrcH);
+			mResizeBuf + bufOffset3, mSrcW, mSrcW, mSrcH);
 
 		Mat matDstTemp(mDstH, mDstW, CV_8UC3, origBuf, mDstW * (size_t)QIMG_DST_RGB_BYTES);
 		resize(matSrcTemp, matDstTemp, Size(mDstW, mDstH));

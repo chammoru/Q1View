@@ -13,6 +13,8 @@
 #include "../Comparator/FrmsInfoView.h"
 #include "../Comparator/LpipsEngine.h"
 #include "../Comparator/LpipsScanThread.h"
+#include "../Comparator/RawFrmSrc.h"
+#include <opencv2/imgproc.hpp>
 #include <oleacc.h>
 #pragma comment(lib, "oleacc.lib")
 #include "Q1UiFontWin.h"
@@ -1369,6 +1371,18 @@ int RunComparerTypographyTests() {
 			CheckMetricCancellation(doc);
 			CheckOnePixelMargin(doc);
 			doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
+		}
+		{
+			RawTimelineFixture input(1, 20, false, 18, 10);
+			RawFrmSrc raw(doc->mPane);
+			Check(raw.Open(input.path, doc->mSortedCscInfo, 18, 10, 9, 5), "open unaligned RAW source for resizing");
+			cv::Mat actual(5, 9, CV_8UC3), source(10, 18, CV_8UC3), expected;
+			std::vector<BYTE> yuv(18 * 10 * 3 / 2, 128);
+			yuv[0] = 20;
+			qimage_yuv420_to_bgr888(source.data, yuv.data(), yuv.data() + 180, yuv.data() + 225, 18, 18, 10);
+			cv::resize(source, expected, actual.size());
+			Check(raw.FillSceneBuf(actual.data) && cv::norm(actual, expected, cv::NORM_INF) == 0,
+				"RAW resize uses the actual pixel stride of an unpadded source");
 		}
 		{
 			RawTimelineFixture a(2), bSource(2,20,false,32,16), c(2,40,false,16,32), dSource(2,60,false,8,8);
