@@ -593,6 +593,14 @@ int RunComparerTypographyTests() {
 			Check(video.SetNextFrameID(19) && video.FillSceneBuf(videoPixels.data()) && videoPixels == last,
 				"Comparer seeks to actual VFR last frame");
 			video.Release();
+			for (auto fixture : {L"Tests\\fixtures\\frag-vfr-audio.mp4", L"Tests\\fixtures\\edit-trim-vfr.mp4"}) {
+				Check(video.Open(fixture, nullptr, 96,64,96,64), "open fragmented and trimmed VFR");
+				const int listed = video.GetFrameNum();
+				for (received = 0; video.FillSceneBuf(videoPixels.data());) ++received;
+				Check(received == listed && received == (wcsstr(fixture, L"trim") ? 70 : 90),
+					"Comparer knows the exact number of frames before decoding them");
+				video.Release();
+			}
 			const wchar_t* idle = L"Tests\\fixtures\\vfr-idle-middle.mp4";
 			cv::VideoCapture sequential;
 			Check(video.Open(idle, nullptr, 96,64,96,64) && q1::openVideoCaptureW(sequential, idle),
@@ -612,7 +620,8 @@ int RunComparerTypographyTests() {
 			sequential.release();
 			frame->ChangeNumOfViews(2);
 			for (auto fixture : {L"Tests\\fixtures\\seek-vfr.mp4", L"Tests\\fixtures\\seek-vfr-reverse.mp4",
-				L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4"}) {
+				L"Tests\\fixtures\\vfr-gte.mp4", L"Tests\\fixtures\\vfr-lt.mp4",
+				L"Tests\\fixtures\\frag-vfr-audio.mp4", L"Tests\\fixtures\\edit-delay-vfr.mp4"}) {
 				wchar_t path[MAX_PATH];
 				const DWORD length = GetFullPathNameW(fixture, MAX_PATH, path, nullptr);
 				Check(length > 0 && length < MAX_PATH, "resolve VFR fixture for MFC recent files");
@@ -620,7 +629,7 @@ int RunComparerTypographyTests() {
 				std::vector<std::vector<BYTE>> reference;
 				while (video.FillSceneBuf(videoPixels.data())) reference.push_back(videoPixels);
 				video.Release();
-				const int count = wcsstr(fixture, L"seek-") ? 90 : 390;
+				const int count = wcsstr(fixture, L"\\vfr-") ? 390 : 90;
 				Check(reference.size() == size_t(count) && doc->OpenMultiFiles({path, path}), "Comparer opens VFR pair");
 				auto& pane = doc->mPane[0];
 				Check(pane.origSceneSize == videoPixels.size(), "VFR comparison uses source dimensions");
@@ -681,6 +690,62 @@ int RunComparerTypographyTests() {
 						std::equal(reference[index].begin(), reference[index].end(), scan.origBuf),
 						"VFR metric scan gaps preserve exact ordinals");
 				doc->SetScenes(count - 2); // Replace both sources while completion is pending.
+			}
+			{
+				// After a seek to frame 0 FFmpeg starts this edit list at its third frame, so the first seek refutes the index.
+				// From then on the video is numbered as if it had never had one: 60 positions by the average rate for 38 frames.
+				wchar_t path[MAX_PATH];
+				Check(GetFullPathNameW(L"Tests\\fixtures\\edit-refuted-vfr.mp4", MAX_PATH, path, nullptr) != 0, "resolve the fixture with a refuted index");
+				videoPixels.resize(64*48*3);
+				std::vector<std::vector<BYTE>> reference;
+				Check(video.Open(path, nullptr, 64,48,64,48) && video.GetFrameNum() == 38, "the index lists 38 frames");
+				while (video.FillSceneBuf(videoPixels.data())) reference.push_back(videoPixels);
+				Check(reference.size() == 38 && video.OrdinalKnown(), "frames decoded from the start have known numbers");
+				auto position = [&](long index) { return video.SetNextFrameID(index) && video.FillSceneBuf(videoPixels.data()); };
+				cv::VideoCapture plain;
+				Check(video.Open(path, nullptr, 64,48,64,48) && q1::openVideoCaptureW(plain, path) && position(20) &&
+					video.GetFrameNum() == 60 && !video.OrdinalKnown(), "a refuted index gives the reported number of frames back");
+				size_t furthest = 0;
+				bool same = true;
+				for (long index = 58; index; --index) { // backwards, so that every position is a seek
+					cv::Mat usual;
+					const bool shown = position(index), expected = q1::readVideoFrameAt(plain, usual, index);
+					same = same && shown == expected && (!shown || cv::norm(usual, cv::Mat(48,64,CV_8UC3,videoPixels.data()), cv::NORM_INF) == 0);
+					for (size_t i = 0; shown && i < reference.size(); ++i) if (reference[i] == videoPixels) furthest = max(furthest, i);
+				}
+				Check(same && furthest == 37, "every position shows what it shows without an index, up to the last frame");
+				Check(position(59) && videoPixels == reference.back() && video.Drained(), "the last position shows the last frame");
+				Check(position(0) && !video.OrdinalKnown() && videoPixels != reference[0], "frame 0 is not known after a seek that shows another frame");
+				received = 0;
+				for (bool exact = video.Reopen(); exact && video.FillSceneBuf(videoPixels.data()); ++received)
+					exact = video.OrdinalKnown() && videoPixels == reference[received];
+				Check(received == 38, "opening the video again finds its first frame");
+				Check(video.Open(path, nullptr, 64,48,64,48) && position(37) && videoPixels == reference.back() &&
+					video.GetFrameNum() == 60 && video.GetNextFrameID() == 60, "the last frame of a refuted index gets the last position");
+				video.Release();
+				SQPane scan;
+				scan.origBuf = new BYTE[videoPixels.size()];
+				scan.origBufSize = scan.origSceneSize = videoPixels.size();
+				scan.OpenFrmSrc(path, doc->mSortedCscInfo, 64,48,64,48);
+				for (int index : {30, 5, 0, 37})
+					Check(scan.ReadScanFrame(index, [] { return false; }) && scan.ordinalKnown &&
+						std::equal(reference[index].begin(), reference[index].end(), scan.origBuf), "a metric scan that starts over keeps exact ordinals");
+				auto settle = [&] {
+					const auto limit = GetTickCount64() + 5000;
+					while (doc->HasPendingSeek() && GetTickCount64() < limit) Pump(10);
+					return !doc->HasPendingSeek();
+				};
+				Check(doc->OpenMultiFiles({path, path}) && doc->mMaxFrames == 38, "Comparer opens a pair with the listed frames");
+				auto& pane = doc->mPane[0];
+				Check(doc->SetScenes(37) && settle() && pane.curFrameID == 59 && pane.frames == 60 && doc->mMaxFrames == 60 && !pane.ordinalKnown &&
+					std::equal(reference[37].begin(), reference[37].end(), pane.origBuf), "the timeline grows to all positions when the index is refuted");
+				cv::Mat beyond;
+				Check(q1::readVideoFrameAt(plain, beyond, 40) && doc->SetScenes(40) && settle() && pane.curFrameID == 40 &&
+					cv::norm(beyond, cv::Mat(48,64,CV_8UC3,pane.origBuf), cv::NORM_INF) == 0, "Comparer reaches a decodable position beyond the rejected count");
+				// Some estimated positions fall beyond EOF. End must work even after such a seek.
+				Check(doc->SetScenes(50) && settle() && doc->SetScenes(59) && settle() && pane.curFrameID == 59 &&
+					std::equal(reference[37].begin(), reference[37].end(), pane.origBuf), "Comparer still reaches the end of the file");
+				Check(doc->SetScenes(0) && settle() && pane.curFrameID == 0 && !pane.ordinalKnown, "Comparer does not trust frame 0 after such a seek");
 			}
 			wchar_t temp[MAX_PATH];
 			GetTempPathW(MAX_PATH, temp);
@@ -1347,6 +1412,32 @@ int RunComparerTypographyTests() {
 			Check(doc->mFileScanThread->summary(2).metricError[2].IsEmpty(),"reselecting a backend clears stale failure state while retaining valid cached scores");
 			CheckLpipsCancellation(doc,{a.path,bSource.path,c.path,dSource.path});
 			doc->SelectMetric(0); doc->mHasSelection=false; doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
+		}
+		{
+			// Nothing verifies the frame number of a seek in this variable-rate MKV: from frame 79 on it lands 15 frames early.
+			// The score that the sequence scan stored under that number belongs to another frame, so the displayed pixels
+			// have to be measured.
+			wchar_t unindexed[MAX_PATH], indexed[MAX_PATH];
+			Check(GetFullPathNameW(L"Tests\\fixtures\\unindexed-vfr.mkv",MAX_PATH,unindexed,nullptr) &&
+				GetFullPathNameW(L"Tests\\fixtures\\edit-delay-vfr.mp4",MAX_PATH,indexed,nullptr),"resolve video fixtures for LPIPS");
+			doc->SelectMetric(2);
+			Check(doc->OpenMultiFiles({unindexed,indexed}),"a video without an index opens against an indexed one"); WaitForAnalysis(doc,60000);
+			bool differs=false;
+			for (int index : {80,84,88}) {
+				doc->SetScenes(index);
+				const auto limit=GetTickCount64()+5000;
+				while (doc->HasPendingSeek() && GetTickCount64()<limit) Pump(10);
+				WaitForAnalysis(doc,30000);
+				double cached[QPLANES];
+				Check(!doc->HasPendingSeek() && !doc->mPane[0].ordinalKnown && doc->mPane[1].ordinalKnown &&
+					doc->mFileScanThread->copyMetrics(index,2,cached,1),"only the indexed video has a verified ordinal after a seek");
+				const double direct=LpipsEngine::getInstance().distance(doc->mPane[0].rgbBuf,doc->mPane[1].rgbBuf,doc->mW,doc->mH,ROUNDUP_DWORD(doc->mW)*3);
+				CString expected; expected.Format(_T("%s %.4f"),CString(CA2W(qmetric_info_table[2].name)).GetString(),direct);
+				Check(std::isfinite(direct) && doc->mPairResults[0].full==expected,"LPIPS at an unverified ordinal is measured from the displayed pixels");
+				differs=differs || fabs(cached[0]-direct)>0.001;
+			}
+			Check(differs,"the cached LPIPS score of an unverified ordinal belongs to another frame");
+			doc->SelectMetric(0); doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{
 			// Only byte 0 of the Y plane changes, by a different amount every frame, so a reused snapshot that kept

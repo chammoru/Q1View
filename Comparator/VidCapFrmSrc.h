@@ -27,6 +27,7 @@ public:
 	bool Failed() const { return mState == State::Failed; }
 	bool FromStart() const { return mFromStart; }
 	bool OrdinalKnown() const { return mFromStart || mTimeline.indexed(); }
+	bool Reopen();
 	bool HasUncountedTail() const { return !mFromStart && mState == State::Read; }
 	bool SkipScanFrame();
 	bool RequestSeek(long index, bool relative, std::function<void()> notify);
@@ -37,7 +38,9 @@ private:
 	cv::VideoCapture mVidCap;
 	q1::VideoTimeline mTimeline;
 	long mResume = -1;
+	CString mPath;
 	long mFrames = 0;
+	bool mCountIndexed = false; // mFrames comes from the index of mTimeline
 	long mNext = 0;
 	double mFps = 0;
 	State mState = State::Read;

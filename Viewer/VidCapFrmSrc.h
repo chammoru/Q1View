@@ -12,6 +12,7 @@
 #include "VideoColorInfo.h"
 #include "VideoOrientation.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -56,6 +57,8 @@ public:
 
 		mFrames = static_cast<long>(mVidCap.get(cv::CAP_PROP_FRAME_COUNT));
 		mTimeline.open(filePath.GetString(), mFrames);
+		mCountIndexed = mTimeline.indexed();
+		if (mCountIndexed) mFrames = mTimeline.count();
 
 		return true;
 	}
@@ -84,10 +87,10 @@ public:
 	}
 
 	q1::VideoSeekWorker seek;
-	bool startSeek(long id, bool relative, std::function<void()> notify) {
+	bool startSeek(long id, bool relative, std::function<void()> notify, int direction) {
 		const long next = mNextFrame;
 		mNextFrame = -1;
-		return seek.request(mVidCap, mTimeline, id, mFrames, next, relative, std::move(notify));
+		return seek.request(mVidCap, mTimeline, id, mFrames, next, relative, std::move(notify), direction);
 	}
 	bool needsPosition(long current) const { return mNextFrame != current + 1; }
 
@@ -103,10 +106,18 @@ public:
 
 		cv::Mat matTemp(h, w, CV_8UC3, buf, w * (size_t)QIMG_DST_RGB_BYTES);
 		long estimate = mFrames;
-		const bool read = seek.pending() >= 0 ? seek.take(matTemp) :
+		long delivered = pDoc->mCurFrameID;
+		const bool read = seek.pending() >= 0 ? seek.take(matTemp, &delivered) :
 			seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, matTemp, estimate) :
 			pDoc->mCurFrameID == mNextFrame ? mVidCap.read(matTemp) :
 			mTimeline.read(mVidCap, matTemp, pDoc->mCurFrameID);
+		if (mCountIndexed && !mTimeline.indexed()) {
+			// The decoder has just refuted the index. Its frame count could cut off the end of the file.
+			mCountIndexed = false;
+			if (mTimeline.reported() > 0) mFrames = mTimeline.reported();
+			pDoc->mFrames = mFrames;
+			pDoc->mCurFrameID = (std::min)(pDoc->mCurFrameID, mFrames - 1);
+		}
 		bool ok = read && !matTemp.empty() &&
 			matTemp.cols == w && matTemp.rows == h && matTemp.type() == CV_8UC3;
 		if (!ok) {
@@ -125,6 +136,7 @@ public:
 			});
 		}
 
+		if (delivered != pDoc->mCurFrameID && mTimeline.indexed()) pDoc->mCurFrameID = delivered;
 		if (seekEnd) {
 			pDoc->mFrames = mFrames;
 			pDoc->mCurFrameID = mFrames - 1;
@@ -163,7 +175,10 @@ public:
 	virtual bool isVideo() const override { return true; }
 	bool EndPlayback(long count) override {
 		if (!mVidCapThread->drained()) return false;
-		if (count > 0 && count < mFrames) mFrames = count;
+		if (count > 0 && count < mFrames) {
+			mFrames = count;
+			mCountIndexed = false; // counted
+		}
 		mNextFrame = -1;
 		return true;
 	}
@@ -189,6 +204,7 @@ private:
 	cv::VideoCapture mVidCap;
 	long mNextFrame;
 	long mFrames;
+	bool mCountIndexed = false; // mFrames comes from the index of mTimeline
 	int mMetadataRotation;
 	bool mToneMapHlg;
 	VidCapThread *mVidCapThread;

@@ -157,7 +157,7 @@ public:
 	bool mPlayAfterSeek = false;
 	long PendingVideoFrame() const;
 	void CompleteVideoSeek();
-	int RequestScene(long frame, bool play, bool relative = false);
+	int RequestScene(long frame, bool play, bool relative = false, int direction = 0);
 	ULONGLONG mPreKeyFrameStamp;
 	int mPlayFrameCount;
 	TIMECAPS mTc;

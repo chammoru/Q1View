@@ -33,11 +33,27 @@ bool VidCapFrmSrc::Open(const CString& filePath, const struct qcsc_info* sortedC
 	mFrames = static_cast<long>(mVidCap.get(CAP_PROP_FRAME_COUNT));
 	mFps = mVidCap.get(CAP_PROP_FPS);
 	mTimeline.open(filePath.GetString(), mFrames);
+	mCountIndexed = mTimeline.indexed();
+	if (mCountIndexed) mFrames = mTimeline.count();
+	mPath = filePath;
 	mResume = -1;
 	mNext = 0;
 	mFromStart = true;
 	mState = State::Read;
 
+	return true;
+}
+
+// Starts over with a new capture: it begins with the first frame even if a seek to frame 0 shows another one.
+bool VidCapFrmSrc::Reopen()
+{
+	seek.stop();
+	if (!q1::openVideoCaptureW(mVidCap, mPath.GetString())) return false;
+	mFrames = max(mFrames, mTimeline.count());
+	mResume = -1;
+	mNext = 0;
+	mFromStart = true;
+	mState = State::Read;
 	return true;
 }
 
@@ -118,12 +134,22 @@ bool VidCapFrmSrc::FillSceneBuf(BYTE* origBuf)
 		const bool loaded = seek.pending() >= 0 ? seek.take(src) :
 			seekEnd && !mTimeline.indexed() ? q1::readLastVideoFrame(mVidCap, src, estimate) :
 			mTimeline.read(mVidCap, src, mNext);
+		if (mCountIndexed && !mTimeline.indexed()) {
+			// The decoder has just refuted the index. Its frame count could cut off the end of the file.
+			mCountIndexed = false;
+			if (mTimeline.reported() > 0) mFrames = mTimeline.reported();
+			mNext = seekEnd ? mFrames - 1 : min(mNext, mFrames - 1);
+		}
+		if (!mNext && mTimeline.startUnknown()) mFromStart = false;
 		if (!loaded || src.empty()) return false;
 	} else {
 		if (!mVidCap.grab()) {
 			if (mNext > 0) {
 				mState = State::Drained;
-				if (mFromStart && mNext < mFrames) mFrames = mNext;
+				if (mFromStart && mNext < mFrames) {
+					mFrames = mNext;
+					mCountIndexed = false; // counted
+				}
 			}
 			return false;
 		}
