@@ -26,8 +26,9 @@ done < <(find "$app" -type f -print0)
 
 run() {
     echo "Checking $*"
-    env -i HOME="$work" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen \
-        DYLD_PRINT_LIBRARIES=1 "$bin" --selftest "$@" 2>"$work/load.log" || {
+    # macdeployqt ships the native Cocoa platform, not the build-tree offscreen plugin.
+    env -i HOME="$work" PATH=/usr/bin:/bin DYLD_PRINT_LIBRARIES=1 \
+        "$bin" --selftest "$@" 2>"$work/load.log" || {
         cat "$work/load.log" >&2
         return 1
     }

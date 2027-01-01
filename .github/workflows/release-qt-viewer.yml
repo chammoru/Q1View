@@ -169,6 +169,7 @@ jobs:
 
       - name: Verify packaged app (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 5
         shell: bash
         run: bash build/qt-macos-verify.sh "dist/${{ matrix.asset_name }}.zip"
 

@@ -223,6 +223,7 @@ jobs:
 
       - name: Verify packaged app (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 5
         shell: bash
         run: bash build/qt-macos-verify.sh "package/q1view-viewer-qt-macOS.zip"
 
