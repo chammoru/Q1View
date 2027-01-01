@@ -7,7 +7,7 @@ ditto -x -k "$1" "$work"
 app="$work/q1view_viewer_qt.app"
 bin="$app/Contents/MacOS/q1view_viewer_qt"
 codesign --verify --deep "$app"
-lipo -verify_arch x86_64 "$bin"
+lipo "$bin" -verify_arch x86_64
 for codec in heif de265 aom; do
     ls "$app"/Contents/Frameworks/lib"$codec".*.dylib
 done
