@@ -10,7 +10,7 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 - Windows Viewer and Comparator: improve frame seeking in fragmented MP4 files and videos with edit lists, and align Viewer audio when the video track starts late.
 
-- Windows Viewer: use the arrow keys to step past missing frames in indexed videos without displaying a picture under the wrong frame number.
+- Windows Viewer: use the arrow keys to step past missing frames in indexed videos when the decoder can continue past them, without displaying a picture under the wrong frame number.
 
 ---
 
