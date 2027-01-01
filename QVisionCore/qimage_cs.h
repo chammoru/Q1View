@@ -32,6 +32,7 @@ typedef enum _QIMAGE_CS
 	QIMAGE_CS_RGB16U,
 } QIMAGE_CS;
 
+/* For csc2rgb888 the destination stride (first int) is in pixels, not bytes. */
 typedef void (*QIMAGE_CSC_FN) (qu8 *, qu8 *, qu8 *,
 							   qu8 *, int, int, int);
 
