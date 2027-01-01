@@ -14,13 +14,14 @@ public:
 	~VideoSeekWorker() { stop(); }
 
 	bool request(cv::VideoCapture& cap, const VideoTimeline& timeline, long index, long count,
-		long next = -1, bool relative = false, std::function<void()> notify = {})
+		long next = -1, bool relative = false, std::function<void()> notify = {}, int direction = 0)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		// Allow one step to finish even under sustained keyboard repeat.
 		// Absolute seeks always supersede both the active and deferred step.
 		if (relative && stepping && target >= 0) {
 			deferred = index == target ? -1 : index;
+			deferredDirection = direction;
 			return true;
 		}
 		if (!worker.joinable()) {
@@ -30,6 +31,7 @@ public:
 		}
 		if (target < 0) position = next;
 		stepping = relative;
+		stepDirection = direction;
 		deferred = -1;
 		onReady = std::move(notify);
 		++generation;
@@ -47,11 +49,13 @@ public:
 	long pending() const { return target; }
 	long requested() const { return deferred >= 0 ? deferred : target; }
 	bool complete() const { return ready.load(); }
-	bool take(cv::Mat& out)
+	int requestedDirection() const { return deferred >= 0 ? deferredDirection : stepDirection; }
+	bool take(cv::Mat& out, long* delivered = nullptr)
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		if (!ready) return false;
 		out = std::move(result);
+		if (delivered) *delivered = resultIndex;
 		target = -1;
 		deferred = -1;
 		ready = false;
@@ -88,6 +92,7 @@ private:
 			long count = frames;
 			const auto next = position;
 			const bool steps = stepping;
+			const int direction = stepDirection;
 			// Cover a burst of queued arrow repeats without turning an
 			// arbitrary long jump into an unbounded sequential decode.
 			const long walkLimit = steps ? 64 : 16;
@@ -97,8 +102,17 @@ private:
 			cv::Mat frame;
 			bool ok = false;
 			long advanced = -1;
+			long delivered = index;
 			try {
 				const SeekCancelled cancelled = [this, id] { return generation != id; };
+				auto seek = [&] {
+					long across = -1;
+					if (timeline.read(cap, frame, index, cancelled, direction, &across)) return true;
+					if (across < 0 || cancelled() || !timeline.read(cap, frame, across, cancelled) ||
+						!timeline.indexed()) return false;
+					delivered = across;
+					return true;
+				};
 				// A longer backlog of steps still walks if a seek would start at or
 				// before the capture's position: it would decode the same frames,
 				// the first ones inside an uninterruptible set().
@@ -114,22 +128,22 @@ private:
 						if (!cap.grab()) { advanced = -1; break; }
 						++advanced;
 					}
-					// A walk counts frames, but a decoder can leave out a damaged one.
-					// A long walk replaces a seek that goes by timestamps and retries:
-					// trust its count only if they agree, else fall back to that seek.
+					// A decoder can skip a damaged sample even on a single step. Do not
+					// publish a later picture or reuse a stale position after cancellation.
 					const bool longWalk = index - next >= walkLimit;
-					if (longWalk && advanced > next && !timeline.isAt(cap, advanced - 1))
+					const bool misplaced = advanced > next && timeline.indexed() && !timeline.isAt(cap, advanced - 1);
+					if (misplaced)
 						advanced = -1;
 					if (advanced == index + 1 && !cancelled())
 						ok = cap.retrieve(frame) && !frame.empty();
 					if (!ok && !cancelled()) {
 						advanced = -1;
-						if (longWalk) ok = timeline.read(cap, frame, index, cancelled);
-						if (ok) advanced = index + 1;
+						if (longWalk || misplaced) ok = seek();
+						if (ok && timeline.indexed()) advanced = delivered + 1;
 					}
 				} else {
-					ok = timeline.read(cap, frame, index, cancelled);
-					if (ok && timeline.indexed()) advanced = index + 1;
+					ok = seek();
+					if (ok && timeline.indexed()) advanced = delivered + 1;
 				}
 			} catch (const std::exception&) {
 				advanced = -1;
@@ -139,6 +153,7 @@ private:
 			position = advanced;
 			if (generation != id) continue;
 			result = ok ? std::move(frame) : cv::Mat();
+			resultIndex = delivered;
 			ready = true;
 			// Only post a wakeup; the UI checks the current mailbox on receipt.
 			auto notify = std::move(onReady);
@@ -154,6 +169,8 @@ private:
 	std::atomic<bool> ready{false};
 	bool queued = false, stopping = false;
 	bool stepping = false;
+	int stepDirection = 0, deferredDirection = 0;
+	long resultIndex = -1;
 	long deferred = -1, position = -1;
 	std::function<void()> onReady;
 	long target = -1, frames = 0;

@@ -5,6 +5,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/videoio.hpp>
 
+#include <atomic>
 #include <string>
 #include <functional>
 #include <vector>
@@ -23,15 +24,24 @@ bool readVideoFrameAt(cv::VideoCapture& capture, cv::Mat& frame, long index, con
 class VideoTimeline {
 public:
 	void open(const std::wstring& path, long count);
-	bool indexed() const { return !milliseconds.empty(); }
-	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {}) const;
+	bool indexed() const { return !milliseconds.empty() && !rejected; }
+	// For an arrow step, report the far side of a confirmed gap on failure.
+	bool read(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled = {},
+		int direction = 0, long* acrossGap = nullptr) const;
 	// Sync frame that read(index) starts decoding from, -1 if unknown.
 	long seekStart(const cv::VideoCapture& capture, long index) const;
 	// The frame that capture grabbed last is frame index, judged by its timestamp as in read().
 	bool isAt(const cv::VideoCapture& capture, long index) const;
+	// Exact number of frames of an indexed file. The capture's own count is an estimate for fragmented files and
+	// includes the frames that an edit list leaves out.
+	long count() const { return static_cast<long>(milliseconds.size()); }
+	// The capture's own count, as passed to open(). Frames found by the average frame rate need that many positions
+	// to cover the whole file, so go back to it once read() has given the index up.
+	long reported() const { return captureCount; }
+	// The index was given up because a seek to frame 0 does not end at time zero: it may show a later frame.
+	bool startUnknown() const { return rejected && !confirmed; }
 	// Presentation times in seconds, known only for an indexed file. Time 0 is the first displayed frame and
 	// seconds(count()) is the end of the last one: the total duration. -1 if the file has no index.
-	long count() const { return static_cast<long>(milliseconds.size()); }
 	double seconds(long ordinal) const;
 	// Frame on screen at that time: the last one that has begun, count() once the last one is over.
 	long ordinalAt(double seconds) const;
@@ -39,14 +49,28 @@ public:
 	// without its edit list. Negative while the track has not begun.
 	double audioSeconds(double seconds) const;
 private:
+	void openOrdinary(const std::wstring& path, long count);
+	void openSupplementary(const std::wstring& path, long count);
+	enum class ReadResult { Found, Unavailable, Contradicted };
+	ReadResult readIndexed(cv::VideoCapture& capture, cv::Mat& frame, long index, const SeekCancelled& cancelled,
+		int direction = 0, long* acrossGap = nullptr) const;
+	ReadResult playsAcross(cv::VideoCapture& capture, cv::Mat& frame, long joint, const SeekCancelled& cancelled) const;
 	long nextAnchor(long& sync, long index, double fps) const;
+	double lastPosition() const; // the last one that the capture accepts
 	std::vector<double> milliseconds;
 	std::vector<long> syncOrdinals;
 	std::vector<long> syncLeads; // leading frames of each syncOrdinals entry
+	std::vector<long> joints; // first frame of every later edit of an edit list
 	double frameTicks = 0; // ticks per frame at a constant rate
 	bool constantRate = false;
 	double lastMilliseconds = 0; // how long the last frame stays
 	double audioShift = 0;
+	bool supplementary = false;
+	long captureCount = 0;
+	// Only read() changes these, so the thread that owns the capture. indexed() may be called from any thread.
+	mutable bool confirmed = false;
+	mutable size_t verifiedJoints = 0;
+	mutable std::atomic<bool> rejected{false};
 };
 bool readLastVideoFrame(cv::VideoCapture& capture, cv::Mat& frame, long& count, const SeekCancelled& cancelled = {});
 

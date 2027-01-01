@@ -23,6 +23,7 @@
 #include "SharedThemeTestWriter.h"
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 #include <functional>
 #include <opencv2/videoio.hpp>
@@ -1885,6 +1886,78 @@ struct GalleryIntegrationTests {
             };
             checkPlayback(L"Tests\\fixtures\\seek-vfr.mp4");
             checkPlayback(L"Tests\\fixtures\\seek-vfr-reverse.mp4");
+            {
+                // A single damaged HEVC sample (decode position 55, display position 57).
+                wchar_t temp[MAX_PATH];
+                Require(GetTempPathW(MAX_PATH, temp) != 0, "temporary HEVC fixture directory");
+                CString path;
+                path.Format(L"%sQ1View-gap-%lu-%llu.mp4", temp, GetCurrentProcessId(), GetTickCount64());
+                Require(CopyFileW(L"Tests\\fixtures\\cfr-open-gop48.mp4", path, TRUE), "copy HEVC fixture");
+                {
+                    std::fstream file(path.GetString(), std::ios::in | std::ios::out | std::ios::binary);
+                    file.seekp(7003);
+                    file.write(std::string(59, char(0xff)).data(), 59);
+                    Require(file.good(), "damage only the HEVC sample");
+                }
+                doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(path));
+                Pump(.2);
+                Require(doc && doc->mFrames == 144 && view->RequestScene(56, false) == 56, "open damaged HEVC");
+                auto settle = [&] {
+                    Await([&] { return view->PendingVideoFrame() < 0; }, "finish HEVC seek");
+                    view->UpdateWindow();
+                };
+                settle();
+                Require(doc->mCurFrameID == 56 && view->RequestScene(57, false) == 57, "request missing HEVC frame");
+                settle();
+                Require(doc->mCurFrameID == 56, "absolute seek leaves the previous picture in place");
+                Require(q1::openVideoCaptureW(capture, path.GetString()), "open reference HEVC capture");
+                // Start before the gap. A direct set(58) can itself land on a different
+                // picture after the damaged packet. Identify both neighbours by PTS.
+                Require(capture.set(cv::CAP_PROP_POS_FRAMES, 57), "position reference HEVC");
+                cv::Mat before, after;
+                while (capture.read(decoded)) {
+                    const double ms = capture.get(cv::CAP_PROP_POS_MSEC);
+                    if (std::abs(ms - 56 * 1000.0 / 30) < .001) decoded.copyTo(before);
+                    if (std::abs(ms - 58 * 1000.0 / 30) < .001) {
+                        decoded.copyTo(after);
+                        break;
+                    }
+                }
+                Require(!before.empty() && !after.empty(), "reference HEVC timestamps bracket the gap");
+                for (UINT key : {VK_RIGHT, VK_LEFT}) {
+                    const long expectedID = key == VK_RIGHT ? 58 : 56;
+                    view->SendMessage(WM_KEYDOWN, key, 0);
+                    settle();
+                    Require(doc->mCurFrameID == expectedID && view->mStableRgbBufferInfo.ID == expectedID &&
+                        doc->mFrames == 144, "arrow crosses a missing HEVC frame with the correct displayed number");
+                    const auto& pixels = key == VK_RIGHT ? after : before;
+                    Require(!memcmp(doc->mOrigBuf, pixels.data, pixels.total()*3) &&
+                        !memcmp(view->mStableRgbBufferInfo.addr, pixels.data, pixels.total()*3),
+                        "arrow shows the correct HEVC pixels");
+                }
+                capture.release();
+                doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\audio-first-vfr.mp4"));
+                Require(doc && DeleteFileW(path), "release and remove temporary HEVC fixture");
+            }
+            {
+                // The first seek refutes the index of this edit list (38 frames). It is then numbered by the average rate again,
+                // which takes the 60 positions that the capture reports to reach the last frame.
+                const wchar_t* refuted = L"Tests\\fixtures\\edit-refuted-vfr.mp4";
+                Require(q1::openVideoCaptureW(capture, refuted), "open the video with a refuted index");
+                for (received = 0; capture.read(decoded); ++received) decoded.copyTo(expected);
+                doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(refuted));
+                Pump(.2);
+                Require(doc && doc->mFrames == 38 && received == 38, "Viewer takes the number of frames from the index");
+                auto shows = [&](const cv::Mat& pixels) { return !memcmp(doc->mOrigBuf, pixels.data, pixels.total()*3); };
+                view->SendMessage(WM_KEYDOWN, VK_END, 0);
+                Await([&] { return view->PendingVideoFrame() < 0; }, "seek to the end of a refuted index");
+                Require(doc->mFrames == 60 && doc->mCurFrameID == 59 && shows(expected),
+                    "End shows the last frame and the progress range covers all positions");
+                Require(q1::readVideoFrameAt(capture, decoded, 40) && view->RequestScene(40, false) == 40, "seek behind the listed frames");
+                Await([&] { return view->PendingVideoFrame() < 0; }, "finish the seek behind the listed frames");
+                Require(doc->mFrames == 60 && doc->mCurFrameID == 40 && shows(decoded),
+                    "the end of the file stays reachable without the index");
+            }
             doc = static_cast<CViewerDoc*>(AfxGetApp()->OpenDocumentFile(L"Tests\\fixtures\\vfr-idle-middle.mp4"));
             Pump(.2);
             Require(doc && doc->SeekScene(3662) == 3662, "seek inside long idle GOP");

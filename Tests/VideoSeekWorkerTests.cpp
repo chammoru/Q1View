@@ -13,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <process.h>
@@ -890,6 +891,30 @@ void fixtureTimes()
 		if (name == L"audio-first-vfr.mp4")
 			sameTime(timeline.audioSeconds(0), 1024 / 8000.0, "audio-first file: the position skips the priming");
 	}
+	// Fragmented files and edit lists. `reported` is the number of frames that the capture claims. The first frame of a
+	// fragmented file is `sound` seconds after the first audio sample: the reorder delay, or the empty edit in front.
+	const struct { const wchar_t* name; long reported, frames; double length, sound; } others[] = {
+		{L"frag-cfr.mp4", 90, 90, 3, 2 / 30.0}, {L"frag-vfr-audio.mp4", 93, 90, 404 / 90.0, 8 / 90.0},
+		{L"frag-vfr-short.mp4", 90, 90, 404 / 90.0, 0}, {L"frag-vfr-sidx.mp4", 132, 90, 404 / 90.0, 8 / 90.0},
+		{L"frag-vfr-gap.mp4", 93, 66, 404 / 90.0, 0}, {L"edit-delay-vfr.mp4", 90, 90, 4.5, 0.5},
+		// Video starts 500 ms into the movie; the audio edit skips one AAC packet.
+		{L"edit-delay-aac.mp4", 60, 60, 2, 0.5 + 1024.0 / 48000},
+		{L"edit-trim-vfr.mp4", 90, 70, 316 / 90.0, 0}, {L"edit-two.mp4", 90, 60, 2, 0},
+		{L"edit-trim-negative-offsets.mp4", 70, 54, 2.3, 0}
+	};
+	for (const auto& fixture : others) {
+		q1::VideoTimeline timeline;
+		timeline.open(std::wstring(L"Tests/fixtures/") + fixture.name, fixture.reported);
+		check(timeline.count() == fixture.frames, "every frame that is shown has a time", timeline.count(), fixture.frames);
+		sameTime(timeline.seconds(fixture.frames), fixture.length, "the length follows the fragments or the edit list");
+		sameTime(timeline.audioSeconds(0), fixture.sound, "the first frame lies where the movie timeline puts it");
+		if (wcscmp(fixture.name, L"edit-delay-aac.mp4") == 0)
+			sameTime(timeline.audioSeconds(timeline.seconds(30)), 1.5 + 1024.0 / 48000,
+				"seeking to one second preserves the video delay and audio priming");
+		long wrong = 0;
+		for (long i = 0; i < timeline.count(); ++i) wrong += timeline.ordinalAt(timeline.seconds(i)) != i;
+		check(wrong == 0, "a frame is on screen from its own time on", wrong);
+	}
 	q1::VideoTimeline other;
 	other.open(L"Tests/VideoSeekWorkerTests.cpp", 10);
 	check(!other.indexed() && other.seconds(0) == -1 && other.ordinalAt(1) == -1, "a file that is no MP4 has no times");
@@ -1076,10 +1101,11 @@ void cfrHintRounding(const std::wstring& path, const q1::VideoTimeline& timeline
 // after it. A direct seek finds the sync sample by decode time, so it already lands on frame 96 when asked
 // for 110 (96 + 16 - 2), not only at 112. One frame earlier the seek would select frame 48 and decode that
 // whole GOP inside OpenCV, so that request must still take the cancellable walk from the previous sync sample.
+// The same goes for a fragmented file without an edit list, where every frame is decoded two frames early.
 // These checks see which seek is chosen and that the frame is exact, not where FFmpeg lands.
-void openGopLead(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref)
+void openGopLead(const std::wstring& path, const q1::VideoTimeline& timeline, const std::vector<uint64_t>& ref,
+	const long key = 96, const long previousKey = 48, const long lead = 2)
 {
-	const long key = 96, previousKey = 48, lead = 2;
 	for (long index = key + 16 - lead - 1; index <= key + 16; ++index) {
 		HintCapture cap;
 		if (!q1::openVideoCaptureW(cap, path)) { check(false, "open the open-GOP fixture"); return; }
@@ -1353,7 +1379,8 @@ void seekStartMatchesRead(const q1::VideoTimeline& timeline, const std::vector<d
 	for (long i = 0; i < long(times.size()); ++i) {
 		cv::Mat m;
 		cap.first = -1;
-		timeline.read(cap, m, i);
+		// Given up after the first seek: a failed read would refute a supplementary index.
+		timeline.read(cap, m, i, [&] { return cap.first >= 0; });
 		const long start = timeline.seekStart(cap, i);
 		if (start == 0 ? cap.first == 0 : start > 0 && (i - start <= 16 ? cap.first == i :
 			std::abs(cap.first - 17 - times[start] * fps / 1000) <= 1)) continue;
@@ -1362,7 +1389,324 @@ void seekStartMatchesRead(const q1::VideoTimeline& timeline, const std::vector<d
 	check(wrong == 0, "real file: seekStart() names the sync frame that read() seeks to first", wrong, where);
 }
 
-void realFile(const std::wstring& path, long expected)
+// ---- supplementary index: fragmented files and edit lists -------------------
+
+// A decoder whose clock runs ahead of the container's from some point on.
+struct ShiftedCapture : CountingCapture {
+	double from = 0, shift = 0;
+	double get(int property) const override
+	{
+		const double value = CountingCapture::get(property);
+		return property == cv::CAP_PROP_POS_MSEC && value >= from ? value + shift : value;
+	}
+};
+
+// The index is worked out from the container alone. Once the decoder contradicts it, no ordinal is known
+// any more: the file is read as if it had never been indexed.
+void contradictedIndex(const std::wstring& path, long reported, const std::vector<uint64_t>& ref, double interval)
+{
+	const long n = long(ref.size());
+	// Shifted by a whole frame, the timestamps still look right but belong to the neighbouring frames.
+	const struct { double from, shift; } clocks[] = {{0, 0.25}, {0, interval}, {1000, 0.25}};
+	for (const auto& clock : clocks) for (const long index : {n - 20, n - 1}) {
+		ShiftedCapture cap;
+		cv::VideoCapture plain;
+		if (!q1::openVideoCaptureW(cap, path) || !q1::openVideoCaptureW(plain, path)) { check(false, "open contradicted file"); return; }
+		cap.from = clock.from;
+		cap.shift = clock.shift;
+		q1::VideoTimeline timeline;
+		timeline.open(path, reported);
+		check(timeline.indexed(), "index is offered before its first use");
+		cv::Mat frame, usual;
+		long count = timeline.count();
+		const bool read = timeline.read(cap, frame, index) && !frame.empty();
+		check(!timeline.indexed(), "a contradicted index is given up", long(clock.from), index);
+		check(timeline.startUnknown() == !clock.from, "frame 0 is in doubt only if the check of the start failed", long(clock.from), index);
+		check(timeline.reported() == reported, "the capture's own count is at hand again", timeline.reported(), reported);
+		const bool expected = index == n - 1 ? q1::readLastVideoFrame(plain, usual, count) : q1::readVideoFrameAt(plain, usual, index);
+		check(read && expected && hashOf(frame) == hashOf(usual), "the read falls back to the one without an index", long(clock.from), index);
+	}
+	// Cancelling a read says nothing about the index.
+	CountingCapture cap;
+	if (!q1::openVideoCaptureW(cap, path)) { check(false, "open cancelled file"); return; }
+	q1::VideoTimeline timeline;
+	timeline.open(path, reported);
+	cv::Mat frame;
+	check(!timeline.read(cap, frame, n - 5, [] { return true; }) && timeline.indexed(), "a cancelled read keeps the index");
+	check(!timeline.read(cap, frame, n) && !timeline.read(cap, frame, -1) && timeline.indexed(), "a position outside the file keeps the index");
+	check(timeline.read(cap, frame, n - 5) && hashOf(frame) == ref[n - 5] && !timeline.startUnknown(), "the index still finds the exact frame");
+	struct UnavailableCapture : CountingCapture {
+		bool failStart = true, failPixels = false;
+		bool grab() override { return !failStart && CountingCapture::grab(); }
+		bool retrieve(cv::OutputArray out, int stream = 0) override {
+			return !failPixels && CountingCapture::retrieve(out, stream);
+		}
+	} unavailable;
+	if (!q1::openVideoCaptureW(unavailable, path)) { check(false, "open temporarily unavailable file"); return; }
+	timeline.open(path, reported);
+	check(!timeline.read(unavailable, frame, 1) && timeline.indexed(), "a failed initial grab leaves the index unconfirmed");
+	unavailable.failStart = false;
+	unavailable.failPixels = true;
+	check(!timeline.read(unavailable, frame, 1) && timeline.indexed(), "a failed retrieve at the right timestamp keeps the index");
+	unavailable.failPixels = false;
+	check(timeline.read(unavailable, frame, 1) && hashOf(frame) == ref[1], "a later read recovers the same frame");
+}
+
+// A decoder that loses the frames of a stretch of time.
+struct LosingCapture : CountingCapture {
+	double from = 0, to = 0;
+	bool grab() override
+	{
+		bool ok = CountingCapture::grab();
+		while (ok && get(cv::CAP_PROP_POS_MSEC) >= from && get(cv::CAP_PROP_POS_MSEC) < to) ok = CountingCapture::grab();
+		return ok;
+	}
+};
+
+// The second edit of this file starts at frame 30, after about one second. If the decoder loses frames where two
+// edits meet, the timestamps of the later frames still look right although their ordinals are not.
+void lostBetweenEdits(const std::wstring& path, long reported, const std::vector<uint64_t>& ref)
+{
+	struct InterruptedCapture : CountingCapture {
+		bool interrupt = true;
+		bool grab() override
+		{
+			if (interrupt && grabs > 0 && std::abs(get(cv::CAP_PROP_POS_MSEC) - 2900.0 / 3) < 0.0001) {
+				interrupt = false;
+				return false;
+			}
+			return CountingCapture::grab();
+		}
+	} interrupted;
+	if (!q1::openVideoCaptureW(interrupted, path)) { check(false, "open interrupted edit list"); return; }
+	q1::VideoTimeline retry;
+	retry.open(path, reported);
+	cv::Mat result;
+	check(!retry.read(interrupted, result, 55) && !interrupted.interrupt && retry.indexed(),
+		"a failed grab at the edit boundary does not refute the index");
+	check(retry.read(interrupted, result, 55) && hashOf(result) == ref[55] && retry.indexed(),
+		"the next read retries the interrupted edit boundary");
+	LosingCapture cap;
+	CountingCapture sound;
+	if (!q1::openVideoCaptureW(cap, path) || !q1::openVideoCaptureW(sound, path)) { check(false, "open file with two edits"); return; }
+	cap.from = 1000;
+	cap.to = 1200;
+	cv::Mat frame;
+	{
+		q1::VideoTimeline timeline;
+		timeline.open(path, reported);
+		check(timeline.read(cap, frame, 29) && hashOf(frame) == ref[29] && timeline.indexed(), "the first edit is not affected");
+		timeline.read(cap, frame, 55);
+		check(!timeline.indexed(), "frames lost between two edits are noticed");
+	}
+	q1::VideoTimeline timeline;
+	timeline.open(path, reported);
+	check(timeline.read(sound, frame, 55) && hashOf(frame) == ref[55] && timeline.indexed(), "a sound joint keeps the index");
+	const long before = sound.sets;
+	check(timeline.read(sound, frame, 57) && hashOf(frame) == ref[57] && sound.sets == before + 1, "a joint is checked once only", sound.sets, before);
+}
+
+// Opens changed copies of a fixture.
+struct PatchedFile {
+	std::vector<char> good;
+	std::filesystem::path copy;
+	explicit PatchedFile(const std::wstring& path)
+		: copy(std::filesystem::temp_directory_path() / ("q1view-seek-" + std::to_string(Clock::now().time_since_epoch().count()) + ".mp4"))
+	{
+		std::ifstream in(std::filesystem::path(path), std::ios::binary);
+		good.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+	}
+	~PatchedFile()
+	{
+		std::error_code ignored;
+		std::filesystem::remove(copy, ignored);
+	}
+	// Position of the type field of the nth box of that type, or 0.
+	size_t find(const char* type, int nth = 0) const
+	{
+		auto at = std::search(good.begin(), good.end(), type, type + 4);
+		while (nth-- && at != good.end()) at = std::search(at + 4, good.end(), type, type + 4);
+		return at == good.end() ? 0 : size_t(at - good.begin());
+	}
+	bool open(const std::vector<char>& bytes, q1::VideoTimeline& timeline, long count) const
+	{
+		{
+			std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+			out.write(bytes.data(), std::streamsize(bytes.size()));
+			if (!out) return false;
+		}
+		timeline.open(copy.wstring(), count);
+		return true;
+	}
+};
+
+void damagedSample(const std::wstring& path, long reported, const std::vector<uint64_t>& ref, bool consecutive)
+{
+	const PatchedFile file(path);
+	auto bytes = file.good;
+	// The eighth fragment's trun lists duration, size and composition offset per sample.
+	// Corrupt only its second sample (presentation frame 57), not the timing table.
+	const size_t run = file.find("trun", 7), data = file.find("mdat", 7);
+	auto sizeAt = [&](size_t pos) {
+		const auto* p = reinterpret_cast<const unsigned char*>(bytes.data() + pos);
+		return size_t(p[0]) << 24 | size_t(p[1]) << 16 | size_t(p[2]) << 8 | p[3];
+	};
+	if (!run || !data || run + 36 > bytes.size() || data + 4 > bytes.size() ||
+		sizeAt(run + 4) != 0xb01 || sizeAt(run + 20) != 93 || sizeAt(run + 32) != 209 ||
+		data + 4 + 93 + 209 > bytes.size()) {
+		check(false, "locate the damaged sample in the fragment"); return;
+	}
+	const size_t start = data + 4 + 93;
+	if (!consecutive) std::fill_n(bytes.begin() + start, 209, char(0xff));
+	q1::VideoTimeline timeline;
+	LosingCapture cap;
+	if (!file.open(bytes, timeline, reported) || !timeline.indexed() || !q1::openVideoCaptureW(cap, file.copy.wstring())) {
+		check(false, "open the damaged fragment"); return;
+	}
+	// Two corrupt packets can stop OpenCV entirely. Model a decoder that
+	// continues with the next intact picture after four missing samples.
+	if (consecutive) {
+		cap.from = timeline.seconds(57) * 1000 - 0.001;
+		cap.to = timeline.seconds(60) * 1000 + 0.001;
+	}
+	q1::VideoSeekWorker worker;
+	Notes notes;
+	long delivered = -1;
+	auto read = [&](long index, long next, int direction = 0) {
+		cv::Mat frame;
+		const long before = notes.count();
+		if (!worker.request(cap, timeline, index, timeline.count(), next, direction || next >= 0, notes.fn(), direction)) return frame;
+		notes.waitFor(before + 1, 60s);
+		check(worker.take(frame, &delivered), "take the damaged-file seek result");
+		return frame;
+	};
+	auto prefix = [&] {
+		long correct = 0;
+		for (long i = 0; i < 29; ++i) {
+			const auto frame = read(i, -1);
+			if (!frame.empty() && hashOf(frame) == ref[i]) ++correct;
+		}
+		return correct;
+	};
+	check(prefix() == 29, "the intact prefix is exact before the damaged sample");
+	check(!read(56, -1).empty(), "reach the frame before the damaged sample");
+	check(read(57, 57).empty(), "a short step never shows frame 58 as missing frame 57");
+	check(read(57, -1).empty(), "an absolute seek to the missing frame fails locally");
+	check(timeline.indexed() && timeline.count() == long(ref.size()), "damaged samples preserve the index and count");
+	const long after = consecutive ? 61 : 58;
+	const auto next = read(57, -1, 1);
+	check(!next.empty() && delivered == after && timeline.isAt(cap, after), "a repeated right arrow crosses the gap", delivered, after);
+	const auto previous = read(after - 1, after + 1, -1);
+	check(!previous.empty() && delivered == 56 && hashOf(previous) == ref[56], "a left arrow crosses the gap in reverse", delivered);
+	const auto forward = read(57, 57, 1);
+	check(!forward.empty() && delivered == after && hashOf(forward) == hashOf(next), "a single right arrow crosses the gap from a short walk");
+	if (consecutive) check(hashOf(forward) == ref[after], "the frame after four lost samples matches the intact video");
+	const long correct = prefix();
+	check(correct == 29, "the intact prefix remains exact after the damaged sample", correct);
+	check(read(57, -1).empty() && timeline.indexed(), "an absolute seek never substitutes a neighbour");
+}
+
+// Cut and corrupted copies must neither crash nor hang the box parser.
+void damagedFile(const std::wstring& path, long count)
+{
+	const PatchedFile file(path);
+	const auto& good = file.good;
+	q1::VideoTimeline timeline;
+	check(good.size() > 1000 && file.open(good, timeline, count) && timeline.indexed(), "an intact copy is indexed");
+	const long all = timeline.count();
+	long complete = 0, unwritten = 0, tooMany = 0;
+	for (size_t size = 16; size + 8 < good.size(); size += good.size() / 20) {
+		if (!file.open({good.begin(), good.begin() + size}, timeline, count)) ++unwritten;
+		if (timeline.indexed() && timeline.count() >= all) ++complete;
+	}
+	check(!complete, "a cut file never claims all its frames", complete);
+	std::vector<size_t> metadata;
+	for (const char* type : {"moov", "moof"})
+		for (int nth = 0; const size_t at = file.find(type, nth); ++nth) {
+			const auto* p = reinterpret_cast<const unsigned char*>(good.data()) + at - 4;
+			const size_t size = size_t(p[0]) << 24 | size_t(p[1]) << 16 | size_t(p[2]) << 8 | p[3];
+			for (size_t i = 0; i < size && at - 4 + i < good.size(); ++i) metadata.push_back(at - 4 + i);
+		}
+	std::mt19937 rng(158);
+	for (int round = 0; round < 60; ++round) {
+		auto bytes = good;
+		for (unsigned changes = 1 + rng() % 3; changes; --changes)
+			bytes[metadata[rng() % metadata.size()]] = char(rng() % 3 ? rng() : 0xff);
+		if (!file.open(bytes, timeline, count)) ++unwritten;
+		if (timeline.count() > 4000000) ++tooMany;
+	}
+	check(!tooMany && !unwritten, "corrupted metadata stays within the frame limit", tooMany, unwritten);
+}
+
+// FFmpeg plays these shapes in a way that the index does not follow, or not at all: they must stay unindexed.
+void refusedFiles()
+{
+	const struct { const wchar_t* name; const char* type; int nth; size_t at; std::vector<unsigned char> bytes; const char* what; } cases[] = {
+		{L"frag-cfr.mp4", "tfdt", 2, 8, {0, 0, 0, 0, 0, 0, 0, 100}, "a fragment that overlaps earlier ones"},
+		{L"frag-vfr-short.mp4", "moof", 1, 0, {'f', 'r', 'e', 'e'}, "a fragment that is missing in the middle of a GOP"},
+		{L"frag-vfr-short.mp4", "trun", 1, 52, {0, 0, 0, 0, 0, 0, 0, 69, 0, 0, 0x0f, 0xa0, 0, 0, 0x13, 0x88}, "two samples with the same decode time"},
+		{L"frag-cfr.mp4", "tfdt", 1, 0, {'f', 'r', 'e', 'e'}, "a fragment without a decode time"},
+		{L"frag-cfr.mp4", "trex", 0, 12, {0, 0, 0, 2}, "a second sample description"},
+		{L"frag-vfr-audio.mp4", "tfhd", 1, 8, {0, 0, 0, 9}, "a fragment of a track that is not listed"},
+		{L"frag-cfr.mp4", "trun", 0, 5, {0, 0, 0, 0x7f, 0x7f, 0x7f, 0x7f}, "a run of two billion samples without fields"},
+		{L"edit-two.mp4", "elst", 0, 20, {0, 2}, "an edit played at double speed"},
+		{L"edit-two.mp4", "elst", 0, 28, {0xff, 0xff, 0xff, 0xff}, "an empty edit after the first normal one"},
+		{L"edit-two.mp4", "elst", 0, 12, {0, 0, 0x03, 0xde, 0, 0, 0x3c, 0}, "an edit whose last frames come after the first ones of the next"},
+	};
+	for (const auto& c : cases) {
+		const PatchedFile file(std::wstring(L"Tests/fixtures/") + c.name);
+		auto bytes = file.good;
+		const size_t at = file.find(c.type, c.nth) + c.at;
+		if (at == c.at || at + c.bytes.size() > bytes.size()) { check(false, c.what); continue; }
+		std::copy(c.bytes.begin(), c.bytes.end(), bytes.begin() + at);
+		q1::VideoTimeline timeline;
+		check(file.open(file.good, timeline, 90) && timeline.indexed(), "the unchanged file is indexed");
+		check(file.open(bytes, timeline, 90) && !timeline.indexed(), c.what);
+	}
+}
+
+// With a segment index in front, FFmpeg reads the later fragments on demand. In two layouts it then shows wrong frames
+// with the right timestamps: such a file must stay unindexed. The same fragments without the segment index are fine.
+void segmentIndexes()
+{
+	const PatchedFile file(L"Tests/fixtures/frag-vfr-sidx.mp4"); // 4 fragments, each with a reference of its own
+	const auto& good = file.good;
+	const size_t index = file.find("sidx"), count = index + 32, references = count + 4, first = file.find("trun", 0), third = file.find("trun", 2);
+	if (!index || !first || !third) { check(false, "find the segment index and the fragments"); return; }
+	auto get = [](const std::vector<char>& bytes, size_t at) {
+		uint32_t value = 0;
+		for (size_t i = 0; i < 4; ++i) value = value << 8 | uint8_t(bytes[at + i]);
+		return value;
+	};
+	auto put = [](std::vector<char>& bytes, size_t at, uint32_t value) {
+		for (size_t i = 0; i < 4; ++i) bytes[at + i] = char(value >> (24 - 8 * i));
+	};
+	check(get(good, count) == 4, "the fixture's segment index has four references", long(get(good, count)));
+	auto grouped = good, sinking = good, low = good;
+	// The first of three references covers two fragments: add up size and duration, then move the others up.
+	put(grouped, count, 3);
+	for (const size_t field : {0, 4}) put(grouped, references + field, get(good, references + field) + get(good, references + 12 + field));
+	std::copy(good.begin() + references + 24, good.begin() + references + 48, grouped.begin() + references + 12);
+	// A sample of the third fragment is shown before it is decoded. In `low` one of the first fragment is, too.
+	const size_t offset = 20 + 5 * 12 + 8; // in a run whose samples have a duration, a size and a composition offset
+	put(sinking, third + offset, uint32_t(-500));
+	put(low, third + offset, uint32_t(-500));
+	put(low, first + offset, uint32_t(-500));
+	const struct { const std::vector<char>& bytes; bool indexed; const char* what; } cases[] = {
+		{grouped, false, "a reference that covers two fragments leaves the file unindexed"},
+		{sinking, false, "a composition offset below those of the first fragment leaves the file unindexed"},
+		{low, true, "a composition offset that the first fragment has already does not matter"},
+	};
+	for (const auto& c : cases) {
+		q1::VideoTimeline timeline;
+		check(file.open(c.bytes, timeline, 90) && timeline.indexed() == c.indexed, c.what);
+		auto plain = c.bytes;
+		std::copy_n("free", 4, plain.begin() + index);
+		check(file.open(plain, timeline, 90) && timeline.count() == 90, "without the segment index the same fragments are indexed", timeline.count());
+	}
+}
+
+void realFile(const std::wstring& path, long expected, bool supplementary = false)
 {
 	const std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
 	printf("Testing %ls\n", name.c_str());
@@ -1382,12 +1726,28 @@ void realFile(const std::wstring& path, long expected)
 	check(n == expected, "sequential frame count", n, expected);
 	if (n != expected || !q1::openVideoCaptureW(cap, path)) { check(false, "decode video"); return; }
 	q1::VideoTimeline timeline;
-	timeline.open(path, n);
+	// The applications pass on what the capture reports, which is only an estimate for these files.
+	const long reported = supplementary ? long(cap.get(cv::CAP_PROP_FRAME_COUNT)) : n;
+	timeline.open(path, reported);
 	check(timeline.indexed(), "fixture timeline indexed");
+	if (supplementary) {
+		check(timeline.count() == n, "supplementary index lists exactly the frames that are decoded", timeline.count(), n);
+		if (!timeline.indexed() || timeline.count() != n) return;
+		cv::Mat first, last;
+		check(timeline.read(cap, first, 1) && hashOf(first) == ref[1], "supplementary index finds the second frame");
+		contradictedIndex(path, reported, ref, cap.get(cv::CAP_PROP_POS_MSEC));
+		check(timeline.read(cap, last, n - 1) && hashOf(last) == ref[n - 1], "supplementary index finds the last frame");
+	}
 	seekStartMatchesRead(timeline, times, cap.get(cv::CAP_PROP_FPS));
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
 	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
 	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
+	if (name == L"frag-cfr.mp4") openGopLead(path, timeline, ref, 48, 24, 2);
+	if (name == L"edit-two.mp4") lostBetweenEdits(path, reported, ref);
+	if (name == L"frag-vfr-short.mp4") {
+		damagedSample(path, reported, ref, false);
+		damagedSample(path, reported, ref, true);
+	}
 	Notes notes;
 	long wrong = 0, wrongNext = 0, stepSeeks = 0, steps = 0, seeks = 0, empty = 0;
 	long backlogs = 0, walked = 0, wrongBacklog = 0, wrongPlan = 0;
@@ -1446,6 +1806,24 @@ void realFile(const std::wstring& path, long expected)
 	check(wrongPlan == 0, "real file: a backlog is walked exactly when a seek would start at or before the capture", wrongPlan);
 }
 
+void supplementaryFiles()
+{
+	const struct { const wchar_t* name; long frames; } fixtures[] = {
+		{L"frag-cfr.mp4", 90}, {L"frag-vfr-audio.mp4", 90}, {L"frag-vfr-short.mp4", 90}, {L"frag-vfr-sidx.mp4", 90},
+		{L"frag-vfr-gap.mp4", 66},
+		{L"edit-delay-vfr.mp4", 90}, {L"edit-trim-vfr.mp4", 70}, {L"edit-two.mp4", 60},
+		{L"edit-delay-aac.mp4", 60},
+		// Composition offsets below zero in a version-0 table together with a trimmed start.
+		{L"edit-trim-negative-offsets.mp4", 54}
+	};
+	for (const auto& fixture : fixtures)
+		realFile(std::wstring(L"Tests/fixtures/") + fixture.name, fixture.frames, true);
+	refusedFiles();
+	segmentIndexes();
+	damagedFile(L"Tests/fixtures/frag-vfr-short.mp4", 90);
+	damagedFile(L"Tests/fixtures/edit-two.mp4", 90);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1492,6 +1870,7 @@ int wmain(int argc, wchar_t** argv)
 		};
 		for (const auto& fixture : fixtures)
 			realFile(std::wstring(L"Tests/fixtures/") + fixture.name, fixture.frames);
+		supplementaryFiles();
 	} else if (argc != 2 || std::wstring(argv[1]) != L"--fake-only") {
 		printf("Usage: VideoSeekWorkerTests.exe [--fake-only]\n");
 		return 1;

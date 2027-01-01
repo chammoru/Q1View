@@ -196,9 +196,16 @@ bool CComparatorDoc::ReadSource4View(ComparatorPane *pane)
 		return false;
 	}
 
+	const long frames = pane->frames;
 	const bool loaded = pane->FillSceneBuf(pane->origBuf);
 	if (video) {
 		pane->frames = QMAX(video->GetFrameNum(), 1);
+		if (pane->frames > frames && pane->frames > mMaxFrames) {
+			// Without its index the video has more positions than the timelines were set up for.
+			mMaxFrames = pane->frames;
+			if (mFrmsInfoView) mFrmsInfoView->ResetViewport();
+			if (mPosInfoView) mPosInfoView->ConfigureScrollSizes(this);
+		}
 		if (loaded) pane->curFrameID = min(pane->curFrameID, pane->frames - 1);
 		else if (video->Drained() && pane->curFrameID >= 0)
 			pane->curFrameID = pane->frames - 1;

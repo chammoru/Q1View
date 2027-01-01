@@ -852,7 +852,7 @@ long CViewerView::PendingVideoFrame() const
 	return video ? video->seek.requested() : -1;
 }
 
-int CViewerView::RequestScene(long frame, bool play, bool relative)
+int CViewerView::RequestScene(long frame, bool play, bool relative, int direction)
 {
 	auto* doc = GetDocument();
 	if (frame < 0 || frame >= doc->mFrames) return -1;
@@ -864,7 +864,7 @@ int CViewerView::RequestScene(long frame, bool play, bool relative)
 	if (!SetTimer(VideoSeekTimer, 10, nullptr)) return -1;
 	if (!video->startSeek(frame, relative, [window = m_hWnd] {
 		::PostMessage(window, WM_VIEWER_SEEK_READY, 0, 0);
-	})) {
+	}, direction)) {
 		KillTimer(VideoSeekTimer);
 		return -1;
 	}
@@ -2504,11 +2504,11 @@ bool CViewerView::HandleNavigationKey(UINT nChar)
 	switch (nChar) {
 	case VK_LEFT:
 		if (!mIsPlaying)
-			result = RequestScene(cursor - 1, mPlayAfterSeek, true);
+			result = RequestScene(cursor - 1, mPlayAfterSeek, true, -1);
 		break;
 	case VK_RIGHT:
 		if (!mIsPlaying)
-			result = RequestScene(cursor + 1, mPlayAfterSeek, true);
+			result = RequestScene(cursor + 1, mPlayAfterSeek, true, 1);
 		break;
 	case VK_HOME:
 		if (mIsPlaying) {
@@ -2757,10 +2757,14 @@ void CViewerView::CompleteVideoSeek()
 	if (!video || video->seek.pending() < 0) return;
 	const long target = video->seek.pending();
 	const long requested = video->seek.requested();
+	const int direction = video->seek.requestedDirection();
 	const bool ok = doc->SeekScene(target) >= 0;
 	if (ok) Invalidate(FALSE);
-	if (requested != target) {
-		RequestScene(requested, play, true);
+	// Repeats may already be covered by the frame reached across a gap.
+	const bool covered = ok && doc->mCurFrameID != target &&
+		((direction > 0 && requested <= doc->mCurFrameID) || (direction < 0 && requested >= doc->mCurFrameID));
+	if (requested != target && !covered) {
+		RequestScene(requested, play, true, direction);
 		if (ok) UpdateWindow();
 		return;
 	}

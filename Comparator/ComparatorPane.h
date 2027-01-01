@@ -154,7 +154,8 @@ struct SQPane
 			if (video) ++videoRevision;
 			// Lazy still-image advance can skip missing files or retain the anchor.
 			auto* image = dynamic_cast<MatFrmSrc*>(frmSrc);
-			curFrameID = image ? image->DeliveredFrameID() : candidateCurFrameID;
+			// A video can give up its index during a read, which changes the number of its last frame.
+			curFrameID = image ? image->DeliveredFrameID() : video ? video->GetNextFrameID() - 1 : candidateCurFrameID;
 		}
 		return ok;
 	}
@@ -167,6 +168,7 @@ struct SQPane
 		if (auto* video = dynamic_cast<VidCapFrmSrc*>(frmSrc)) {
 			if (video->GetNextFrameID() > index || !video->FromStart() || video->Drained() || video->Failed()) {
 				if (!video->SetNextFrameID(0) || !FillSceneBuf(origBuf)) return false;
+				if (!video->FromStart() && (!video->Reopen() || !FillSceneBuf(origBuf))) return false;
 				if (!index) return true;
 			}
 			while (video->GetNextFrameID() < index)
