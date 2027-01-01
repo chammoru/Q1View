@@ -41,3 +41,21 @@ msbuild Comparator\Comparator.sln /m /restore /p:Configuration=Release /p:Platfo
 
 The build copies the libheif runtime DLLs from `Q1VIEW_HEIF_ROOT\bin` next to
 `Viewer.exe` and `Comparator.exe`.
+
+## Qt Viewer on Intel macOS
+
+The Qt CI and release workflows use the same decoder build. From the repository root on Intel macOS with Xcode command line tools, CMake, NASM and Qt 6.5.3 (including Qt Multimedia and macdeployqt) on PATH, run:
+
+```bash
+export Q1VIEW_HEIF_ROOT="$(mktemp -d)/q1view-codecs"
+bash build/qt-macos-codecs.sh "$Q1VIEW_HEIF_ROOT"
+cmake -S . -B build -DQ1VIEW_BUILD_SMOKE_TEST=OFF -DQ1VIEW_BUILD_QT_VIEWER=ON
+cmake --build build --config Release --target q1view_viewer_qt --parallel
+ctest --test-dir build -C Release --output-on-failure
+bash build/qt-macos-package.sh dist/viewer.zip
+bash build/qt-macos-verify.sh dist/viewer.zip
+```
+
+The script checks the source archives against pinned SHA-256 hashes and builds shared libheif, libde265 (HEVC) and libaom (AV1) with no encoder or external codec plugins. The app includes the license and patent notices and the build script under Contents/Resources/Codecs. The upstream examples are test inputs only. The cache key includes the platform, architecture and script hash. Change the script when updating the pinned versions or build options. A cache miss rebuilds the prefix; no dependency release is required.
+
+Verification extracts the ZIP, checks the Intel executable, signature, bundled libraries and Mach-O paths, then runs the packaged viewer with a clean environment on PNG, raw YUV, HEIC and AVIF. The macOS runner itself still has Homebrew installed.

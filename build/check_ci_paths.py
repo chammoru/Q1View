@@ -50,6 +50,7 @@ def main():
     for path in (
         "AGENTS.md", "docs/README.md", "Viewer/MainFrm.cpp", "Comparator/ComparatorDoc.cpp",
         "installer/Q1View.iss", "installer/msix/Assets/StoreLogo.png", *HEADERS,
+        "QVisionCore/VideoTimeline.cpp", "QVisionCore/VideoSeekWorker.h", "QVisionCore/QCvUtil.h",
         "Tests/ComparerTypographyIntegrationTests.cpp", "Tests/VideoSeekWorkerTests.vcxproj",
         "Tests/VideoSeekWorkerTests.cpp", "Tests/fixtures/cfr-23976-gop48.mp4",
     ):
@@ -63,6 +64,7 @@ def main():
         "SMultithreadPlus/src/SThread.cpp", "QVisionCore/QImageStr.h", "ViewerQt/MainWindow.h",
         "assets/fonts/PretendardVariable.ttf", "packaging/linux/q1view-viewer-qt.desktop",
         "build/Ensure-HeifDependency.ps1", "build/check_ci_paths.py", ".github/workflows/viewer-qt.yml",
+        "build/qt-macos-codecs.sh", ".github/actions/qt-macos-codecs/action.yml",
     ):
         expect(True, "Viewer/MainFrm.cpp", path)
     print("Cross-platform path filters and Gallery header triggers verified.")
