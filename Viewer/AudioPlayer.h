@@ -64,4 +64,5 @@ private:
     std::array<std::vector<BYTE>, kBufCount> mBufs;
     int mBufIdx = 0;
     double mSilenceSec = 0; // still to play before the first sample
+    LONGLONG mSeekTarget = 0;
 };

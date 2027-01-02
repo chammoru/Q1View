@@ -1,5 +1,14 @@
 #include "PlaybackClock.h"
 #include "VideoSeekWorker.h"
+#include "../Viewer/AudioSeek.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -35,6 +44,105 @@ void check(bool ok, const char* what, long a = 0, long b = 0)
 	if (ok) { ++passed; return; }
 	++failed;
 	printf("FAIL: %s (%ld, %ld)\n", what, a, b);
+}
+
+void audioSeekSlices()
+{
+	using q1::audioSeekSlice;
+	check(audioSeekSlice(10000000, 0, 48000, 1024).skipFrames == 1024, "audio: discard an early buffer");
+	check(audioSeekSlice(10000000, 9990000, 48000, 1024).skipFrames == 48, "audio: trim to sample boundary");
+	check(audioSeekSlice(10000001, 10000000, 48000, 1024).skipFrames == 1, "audio: round up partial sample");
+	check(audioSeekSlice(10000000, 10100000, 48000, 1024).silenceFrames == 480, "audio: preserve delayed stream gap");
+	check(audioSeekSlice(0, 0, 44100, 1024).skipFrames == 0, "audio: do not trim aligned sample");
+	std::vector<int64_t> attempts;
+	check(q1::seekAudioBeforeTarget(45000000, [&](int64_t pos) { attempts.push_back(pos); return pos <= 35000000; }) &&
+		attempts == std::vector<int64_t>({45000000, 35000000}), "audio: retry from an earlier position");
+	attempts.clear();
+	check(!q1::seekAudioBeforeTarget(10000000, [&](int64_t pos) { attempts.push_back(pos); return false; }) &&
+		attempts == std::vector<int64_t>({10000000, 0}), "audio: stop retrying after zero");
+}
+
+void audioSeekFixture(const wchar_t* path, LONGLONG shift = 0)
+{
+	wprintf(L"Audio fixture: %ls\n", path);
+	using Microsoft::WRL::ComPtr;
+	ComPtr<IMFSourceReader> reader;
+	if (FAILED(MFCreateSourceReaderFromURL(path, nullptr, &reader))) { check(false, "audio: open fixture"); return; }
+	reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+	reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+	ComPtr<IMFMediaType> type;
+	if (FAILED(MFCreateMediaType(&type))) { check(false, "audio: create type"); return; }
+	type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+	type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+	if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, type.Get()))) { check(false, "audio: configure PCM"); return; }
+	ComPtr<IMFMediaType> output;
+	reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &output);
+	UINT32 rate = 0, channels = 0, bits = 0;
+	if (!output || FAILED(output->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)) ||
+		FAILED(output->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) ||
+		FAILED(output->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) || rate != 48000 || channels != 1 || bits != 16) {
+		check(false, "audio: fixture PCM format"); return;
+	}
+	auto read = [&](LONGLONG target, std::vector<short>& pcm, LONGLONG& first, LONGLONG& rawFirst, bool trim) {
+		bool seeking = trim, started = false, rawSeen = false;
+		for (;;) {
+			DWORD flags = 0; LONGLONG ts = 0; ComPtr<IMFSample> sample;
+			if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts, &sample)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+			if (!sample) continue;
+			if (!rawSeen) { rawFirst = ts; rawSeen = true; }
+			ComPtr<IMFMediaBuffer> buffer; BYTE* bytes = nullptr; DWORD length = 0;
+			if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&bytes, nullptr, &length))) return false;
+			const auto slice = seeking ? q1::audioSeekSlice(target, ts, rate, length / 2) : q1::AudioSeekSlice{0, 0};
+			if (slice.skipFrames < length / 2) {
+				if (!started) { first = ts + static_cast<LONGLONG>(slice.skipFrames * 10000000 / rate); started = true; }
+				seeking = false;
+				const short* values = reinterpret_cast<const short*>(bytes);
+				if (trim) pcm.insert(pcm.end(), values + slice.skipFrames, values + length / 2);
+				else {
+					const auto position = static_cast<size_t>(std::llround((ts - first) * rate / 10000000.0));
+					pcm.resize((std::max)(pcm.size(), position + length / 2), 0);
+					std::copy(values, values + length / 2, pcm.begin() + position);
+				}
+			}
+			buffer->Unlock();
+			if (trim && pcm.size() >= 4800) break;
+		}
+		return started;
+	};
+	std::vector<short> reference; LONGLONG base = 0, raw = 0;
+	if (!read(0, reference, base, raw, false)) { check(false, "audio: decode reference"); return; }
+	for (LONGLONG relative : {11000000LL, 18000000LL, 21000000LL, 33000000LL, 42000000LL, 11000000LL}) {
+		const LONGLONG target = relative + shift;
+		const bool sought = q1::seekAudioBeforeTarget(target, [&](int64_t value) {
+			PROPVARIANT position = {}; position.vt = VT_I8; position.hVal.QuadPart = value;
+			return SUCCEEDED(reader->SetCurrentPosition(GUID_NULL, position));
+		});
+		if (!sought) { check(false, "audio: seek fixture", long(target / 10000)); continue; }
+		std::vector<short> actual; LONGLONG first = 0, rawFirst = 0;
+		if (!read(target, actual, first, rawFirst, true)) { check(false, "audio: decode after seek"); continue; }
+		const auto offset = static_cast<long long>(std::llround((first - base) * rate / 10000000.0));
+		if (offset < 0 || size_t(offset) + actual.size() > reference.size()) { check(false, "audio: reference range"); continue; }
+		double error = 0;
+		for (size_t i = 0; i < actual.size(); ++i) error += std::abs(int(actual[i]) - int(reference[size_t(offset) + i]));
+		check(first >= target && first - target < 250000, "audio: first PCM timestamp at target");
+		printf("audio target %.3f raw %.6f trimmed %.6f samples %zu mean error %.1f\n", target / 1e7, rawFirst / 1e7, first / 1e7, actual.size(), error / actual.size());
+		check(error / actual.size() < 2000, "audio: seek PCM agrees with sequential decode", long(error / actual.size()));
+	}
+}
+
+void audioSeekIntegration()
+{
+	const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) { check(false, "audio: Media Foundation startup"); if (SUCCEEDED(com)) CoUninitialize(); return; }
+	audioSeekFixture(L"Tests/fixtures/audio-seek-reference.mp4");
+	audioSeekFixture(L"Tests/fixtures/audio-seek-fragmented.mp4");
+	q1::VideoTimeline delayed;
+	delayed.open(L"Tests/fixtures/audio-seek-video-delay.mp4", 150);
+	check(delayed.indexed() && std::abs(delayed.audioSeconds(0) - 0.5) < 0.12, "audio: delayed video maps to the audio timeline");
+	if (delayed.indexed())
+		audioSeekFixture(L"Tests/fixtures/audio-seek-video-delay.mp4", static_cast<LONGLONG>(delayed.audioSeconds(0) * 1e7));
+	MFShutdown();
+	if (SUCCEEDED(com)) CoUninitialize();
 }
 [[noreturn]] void hang(const char* where)
 {
@@ -1829,6 +1937,7 @@ void supplementaryFiles()
 int wmain(int argc, wchar_t** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
+	if (argc == 2 && std::wstring(argv[1]) == L"--audio-only") { audioSeekSlices(); audioSeekIntegration(); return failed ? 1 : 0; }
 	const auto start = Clock::now();
 	auto elapsed = [&] { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count(); };
 	absolute();
@@ -1838,6 +1947,7 @@ int wmain(int argc, wchar_t** argv)
 	relativeCoalescing();
 	walkLimits();
 	headerTimes();
+	audioSeekSlices();
 	evenSchedule();
 	if (failed) return 1;
 	absoluteDuringWalk();
@@ -1851,6 +1961,7 @@ int wmain(int argc, wchar_t** argv)
 	printf("scenario checks=%d in %lld ms, schedule explorer 200 seeds x 400 ops in %lld ms\n", scenarioChecks, scenarioMs, elapsed() - scenarioMs);
 	indexPlans();
 	if (argc == 1) {
+		audioSeekIntegration();
 		// Run from the repository root. Never silently skip missing fixtures.
 		longBacklog();
 		absoluteDuringBacklog();
