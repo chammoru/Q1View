@@ -159,7 +159,7 @@ void AudioPlayer::FeedLoop()
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     q1::AudioSeekReader pcm(mReader.Get(), mWfx.nSamplesPerSec, mWfx.nBlockAlign,
         mWfx.wBitsPerSample == 8 ? 0x80 : 0, mAudioPreroll);
-    if (!pcm.seek(mStartTimeSec)) {
+    if (!pcm.seek(mStartTimeSec, mFeedRunning)) {
         CoUninitialize();
         return;
     }

@@ -260,13 +260,14 @@ struct Samples {
 	std::vector<long> joints; // the first frame of every edit but the first one
 	int64_t start = 0; // where the first edit begins, on the clock of pts
 	int64_t stay = 0; // how long the last frame stays
+	int64_t audioStart = 0; // first audio tfdt, in audio ticks
 	bool openKeys = false; // sync samples that FFmpeg does not always land on, see hasSyncGroup()
 };
 
 // Collects the samples of one track from the moof boxes of a fragmented file.
 struct Fragments {
 	Samples& out;
-	uint32_t track;
+	uint32_t track, sound;
 	uint32_t description = 0, duration = 0, bytes = 0, flags = 0; // trex defaults
 	std::vector<uint32_t> tracks; // all that have such defaults
 	int64_t lastDts = INT64_MIN, nextDts = INT64_MIN; // of the last sample, and of the one that continues it
@@ -339,7 +340,11 @@ struct Fragments {
 					if (!box.take(has) || !box.take(id)) return false;
 					// FFmpeg would take the samples of an unknown track for those of the previous one.
 					if (std::find(tracks.begin(), tracks.end(), id) == tracks.end()) return false;
-					if (id != track) break;
+					if (id != track) {
+						while (sound && id == sound && traf.size() && nextBox(traf, type, box))
+							if (type == FourCC('t','f','d','t') && readTime(box, out.audioStart)) sound = 0;
+						break;
+					}
 					if (((has & 1) && !box.skip(8)) || ((has & 2) && !box.take(entry)) || ((has & 8) && !box.take(length)) ||
 						((has & 16) && !box.take(size)) || ((has & 32) && !box.take(kind)) || entry != 1) return false;
 				} else if (type == FourCC('t','f','d','t')) {
@@ -548,7 +553,7 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 		if (video.edits.size() > video.empty + 1 || !findBox(file, video.table, "stts", table) ||
 			!payload(file, table, data, 8) || ReadBe32(data + 4)) return;
 		if (!video.edits.empty()) samples.start = video.edits.back().time;
-		Fragments fragments{samples, video.id};
+		Fragments fragments{samples, video.id, video.sound.size ? trackId(file, video.sound) : 0};
 		if (!fragments.read(file, movie, box)) return;
 	} else if (video.edits.empty() || count <= 1 || count > kMaxFrames || !applyEdits(file, video, count, samples)) return;
 	auto& pts = samples.pts;
@@ -565,6 +570,11 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 	for (size_t i = 0; i < video.empty; ++i) audioShift += double(video.edits[i].duration) / video.movieScale;
 	if (video.sound.size) audioShift += movieStart(file, root, video.sound, fragmented ? &audioPreroll : nullptr);
 	// MF timestamps include the audio tfdt, even when the first fragments are missing.
+	// Only the part of the edit still present in the file needs decoding away.
+	if (audioPreroll && samples.audioStart && findBox(file, video.sound, "mdia", box)) {
+		const double scale = timescale(file, box, "mdhd");
+		if (scale) audioPreroll = (std::max)(0.0, audioPreroll - samples.audioStart / scale);
+	}
 	constantRate = true;
 	for (long i = 2; constantRate && i < total; ++i)
 		constantRate = pts[i] - pts[i-1] == pts[1] - pts[0];

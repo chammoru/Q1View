@@ -1,5 +1,11 @@
 # Audio seek fixtures
 
+For `audio-seek-part-no-b.mp4`, run the command below, then keep the initialization boxes and the second and later moof/mdat pairs, without mfra. The first video and audio timestamps differ by 127 PCM frames.
+
+```sh
+ffmpeg -i audio-seek-reference.mp4 -c:v libx264 -bf 0 -g 30 -c:a copy -movflags frag_keyframe+empty_moov+default_base_moof no-b.mp4
+```
+
 For `audio-seek-duration.mp4`, copy `audio-seek-cut.mp4` and set the audio elst v0 segment_duration to 6500 movie ticks (big-endian 0x00001964). For `audio-seek-part.mp4`, keep the initialization boxes and the third and later moof/mdat pairs of `audio-seek-fragmented.mp4`, omitting the trailing mfra. Keep the original tfdt values.
 
 `audio-seek-reference.mp4` contains a synthetic 5-second chirp and a 30 fps test pattern. `audio-seek-fragmented.mp4` is a stream-copy remux of the same media into one-second MP4 fragments. Generate them with FFmpeg and libx264:

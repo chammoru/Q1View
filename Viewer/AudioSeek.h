@@ -53,6 +53,8 @@ class AudioSeekReader {
     LONGLONG target = 0;
     uint64_t silence = 0;
     std::vector<BYTE> pending;
+    Microsoft::WRL::ComPtr<IMFSample> first;
+    LONGLONG firstTime = 0;
 
     bool pull(IMFSample** sample, LONGLONG& time, const std::atomic<bool>& running)
     {
@@ -72,17 +74,25 @@ public:
         : reader(source), rate(hz), align(blockAlign), quiet(zero),
           preroll(static_cast<uint64_t>(std::llround(trimSeconds * hz))) {}
 
-    bool seek(double seconds)
+    bool seek(double seconds, const std::atomic<bool>& running)
     {
         if (!rate || !align) return false;
         if (seconds < 0) silence = static_cast<uint64_t>(std::llround(-seconds * rate));
         else target = static_cast<LONGLONG>(seconds * 1e7);
-        return seekAudioBeforeTarget(target, [this](int64_t position) {
+        // A seek into the clamped prefix can start at a later fragment.
+        // Decode from the beginning when counting the edit's PCM frames.
+        const bool prefix = preroll && seconds * rate < preroll + 1024.0;
+        return seekAudioBeforeTarget(prefix ? 0 : target, [&](int64_t position) {
+            if (!running) return true;
             PROPVARIANT var = {};
             var.vt = VT_I8;
             var.hVal.QuadPart = position;
-            return SUCCEEDED(reader->SetCurrentPosition(GUID_NULL, var));
-        });
+            if (FAILED(reader->SetCurrentPosition(GUID_NULL, var))) return false;
+            ended = false;
+            // MF can accept a position just before the first fragment but
+            // return EOF immediately. Keep the original target on retry.
+            return pull(&first, firstTime, running) || !ended;
+        }) && first && running;
     }
 
     bool read(std::vector<BYTE>& slot, const std::atomic<bool>& running)
@@ -102,7 +112,10 @@ public:
             }
             ComPtr<IMFSample> sample;
             LONGLONG ts = 0;
-            if (!pull(&sample, ts, running)) return false;
+            if (first) {
+                sample.Swap(first);
+                ts = firstTime;
+            } else if (!pull(&sample, ts, running)) return false;
             ComPtr<IMFMediaBuffer> buffer;
             BYTE* data = nullptr;
             DWORD length = 0;
