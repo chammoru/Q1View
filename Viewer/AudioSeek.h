@@ -48,12 +48,11 @@ class AudioSeekReader {
     IMFSourceReader* reader;
     uint32_t rate, align;
     BYTE quiet;
-    bool preroll, seeking = true, ended = false;
+    bool seeking = true, ended = false;
+    uint64_t preroll, zeroFrames = 0;
     LONGLONG target = 0;
     uint64_t silence = 0;
     std::vector<BYTE> pending;
-    Microsoft::WRL::ComPtr<IMFSample> next;
-    LONGLONG nextTime = 0;
 
     bool pull(IMFSample** sample, LONGLONG& time, const std::atomic<bool>& running)
     {
@@ -69,8 +68,9 @@ class AudioSeekReader {
     }
 
 public:
-    AudioSeekReader(IMFSourceReader* source, uint32_t hz, uint32_t blockAlign, BYTE zero, bool edited)
-        : reader(source), rate(hz), align(blockAlign), quiet(zero), preroll(edited) {}
+    AudioSeekReader(IMFSourceReader* source, uint32_t hz, uint32_t blockAlign, BYTE zero, double trimSeconds)
+        : reader(source), rate(hz), align(blockAlign), quiet(zero),
+          preroll(static_cast<uint64_t>(std::llround(trimSeconds * hz))) {}
 
     bool seek(double seconds)
     {
@@ -101,18 +101,8 @@ public:
                 return true;
             }
             ComPtr<IMFSample> sample;
-            LONGLONG ts = nextTime;
-            if (next) sample.Swap(next);
-            else if (!pull(&sample, ts, running)) return false;
-
-            // MF clamps pre-edit packets to zero. Only the last can straddle
-            // the cut. Its end is the first positive timestamp, not its size.
-            if (seeking && preroll && ts == 0) {
-                if (!pull(&next, nextTime, running)) {
-                    if (!ended) return false;
-                    nextTime = 0;
-                } else if (nextTime == 0) continue;
-            }
+            LONGLONG ts = 0;
+            if (!pull(&sample, ts, running)) return false;
             ComPtr<IMFMediaBuffer> buffer;
             BYTE* data = nullptr;
             DWORD length = 0;
@@ -120,12 +110,24 @@ public:
                 FAILED(buffer->Lock(&data, nullptr, &length))) return false;
             const auto frames = length / align;
             auto slice = seeking ? audioSeekSlice(target, ts, rate, frames) : AudioSeekSlice{};
-            if (seeking && preroll && ts == 0 && nextTime > 0) {
-                const auto end = std::llround(nextTime * (rate / 1e7));
-                if (end < frames) {
-                    const auto wanted = std::llround(target * (rate / 1e7));
-                    slice.skipFrames = (std::min<uint64_t>)(frames, frames - end + wanted);
+            // MF clamps the packets preceding an open-ended edit to zero.
+            // Count decoded frames, not the gap to the next packet: it may
+            // be discontinuous, rounded, or missing at EOF.
+            // At EOF MF can timestamp the final drained packet positively
+            // even though the decoder has not yet reached the edit.
+            if (preroll && (ts == 0 || (zeroFrames && zeroFrames < preroll))) {
+                const auto wanted = preroll + std::llround(target * (rate / 1e7));
+                slice.skipFrames = wanted > zeroFrames ? (std::min<uint64_t>)(frames, wanted - zeroFrames) : 0;
+                slice.silenceFrames = 0;
+                zeroFrames += frames;
+            } else if (preroll) {
+                // Preserve a gap immediately after a partially retained packet.
+                if (!seeking && zeroFrames > preroll) {
+                    const auto at = std::llround(ts * (rate / 1e7));
+                    if (at > 0 && uint64_t(at) > zeroFrames - preroll)
+                        slice.silenceFrames = at - (zeroFrames - preroll);
                 }
+                preroll = 0;
             }
             if (slice.skipFrames < frames) {
                 auto& output = slice.silenceFrames ? pending : slot;

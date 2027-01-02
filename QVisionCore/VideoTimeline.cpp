@@ -124,7 +124,7 @@ double timescale(FileReader& file, Box parent, const char* type)
 
 // Where the movie timeline starts inside a track, in seconds after the track's first sample: the part its
 // edit list skips (encoder priming) less the empty edit that delays it. Without an edit list, at the first sample.
-double movieStart(FileReader& file, Box root, Box track, bool* editedClock = nullptr)
+double movieStart(FileReader& file, Box root, Box track, double* preroll = nullptr)
 {
 	Box movie, media, box;
 	unsigned char data[24];
@@ -140,9 +140,10 @@ double movieStart(FileReader& file, Box root, Box track, bool* editedClock = nul
 		if (!file.Read(box.payload + 8 + uint64_t(i) * size, data, size)) break;
 		const int64_t start = wide ? int64_t(ReadBe64(data + 8)) : int32_t(ReadBe32(data + 4));
 		if (start >= 0) {
-			// MF timestamps already exclude a single leading trim on fragmented tracks.
-			if (editedClock && edits == 1 && start > 0 && ReadBe32(data + size - 4) == 65536) {
-				*editedClock = true;
+			// MF applies a single open-ended trim, but not a finite edit, to fragmented audio.
+			const auto duration = wide ? ReadBe64(data) : ReadBe32(data);
+			if (preroll && edits == 1 && !duration && start > 0 && ReadBe32(data + size - 4) == 65536) {
+				*preroll = start / scale;
 				return 0;
 			}
 			return start / scale - delay;
@@ -259,14 +260,13 @@ struct Samples {
 	std::vector<long> joints; // the first frame of every edit but the first one
 	int64_t start = 0; // where the first edit begins, on the clock of pts
 	int64_t stay = 0; // how long the last frame stays
-	int64_t soundStart = 0; // decode time of the first audio sample, on the clock of the audio track
 	bool openKeys = false; // sync samples that FFmpeg does not always land on, see hasSyncGroup()
 };
 
 // Collects the samples of one track from the moof boxes of a fragmented file.
 struct Fragments {
 	Samples& out;
-	uint32_t track, sound; // sound: the audio track, 0 if there is none
+	uint32_t track;
 	uint32_t description = 0, duration = 0, bytes = 0, flags = 0; // trex defaults
 	std::vector<uint32_t> tracks; // all that have such defaults
 	int64_t lastDts = INT64_MIN, nextDts = INT64_MIN; // of the last sample, and of the one that continues it
@@ -339,12 +339,7 @@ struct Fragments {
 					if (!box.take(has) || !box.take(id)) return false;
 					// FFmpeg would take the samples of an unknown track for those of the previous one.
 					if (std::find(tracks.begin(), tracks.end(), id) == tracks.end()) return false;
-					if (id != track) {
-						// The first audio fragment tells where the audio track begins.
-						while (sound && id == sound && traf.size() && nextBox(traf, type, box))
-							if (type == FourCC('t','f','d','t') && readTime(box, out.soundStart)) sound = 0;
-						break;
-					}
+					if (id != track) break;
 					if (((has & 1) && !box.skip(8)) || ((has & 2) && !box.take(entry)) || ((has & 8) && !box.take(length)) ||
 						((has & 16) && !box.take(size)) || ((has & 32) && !box.take(kind)) || entry != 1) return false;
 				} else if (type == FourCC('t','f','d','t')) {
@@ -553,7 +548,7 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 		if (video.edits.size() > video.empty + 1 || !findBox(file, video.table, "stts", table) ||
 			!payload(file, table, data, 8) || ReadBe32(data + 4)) return;
 		if (!video.edits.empty()) samples.start = video.edits.back().time;
-		Fragments fragments{samples, video.id, video.sound.size ? trackId(file, video.sound) : 0};
+		Fragments fragments{samples, video.id};
 		if (!fragments.read(file, movie, box)) return;
 	} else if (video.edits.empty() || count <= 1 || count > kMaxFrames || !applyEdits(file, video, count, samples)) return;
 	auto& pts = samples.pts;
@@ -569,10 +564,7 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 	audioShift = double(pts.front() - samples.start) / video.scale;
 	for (size_t i = 0; i < video.empty; ++i) audioShift += double(video.edits[i].duration) / video.movieScale;
 	if (video.sound.size) audioShift += movieStart(file, root, video.sound, fragmented ? &audioPreroll : nullptr);
-	if (samples.soundStart && findBox(file, video.sound, "mdia", box)) {
-		const double scale = timescale(file, box, "mdhd");
-		if (scale) audioShift -= samples.soundStart / scale;
-	}
+	// MF timestamps include the audio tfdt, even when the first fragments are missing.
 	constantRate = true;
 	for (long i = 2; constantRate && i < total; ++i)
 		constantRate = pts[i] - pts[i-1] == pts[1] - pts[0];
@@ -603,7 +595,7 @@ void VideoTimeline::openOrdinary(const std::wstring& path, long count)
 	frameTicks = 0;
 	constantRate = false;
 	lastMilliseconds = audioShift = 0;
-	audioPreroll = false;
+	audioPreroll = 0;
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
 	Box root, movie, track, media, handler, table, timing, offset, edit, audio;

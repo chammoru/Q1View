@@ -26,10 +26,10 @@ public:
     void Close();
     bool IsOpen() const { return mHasAudio; }
 
-    // Start (or restart) playback from |startTimeSec|, counted from the first
-    // sample of the track. Stops any in-progress playback first. A negative
+    // Start (or restart) playback from |startTimeSec| on the MF audio clock.
+    // Stops any in-progress playback first. A negative
     // time starts with that much silence: the track begins later.
-    void Play(double startTimeSec, bool audioPreroll = false);
+    void Play(double startTimeSec, double audioPreroll = 0);
     // Pause playback. Call Play() to resume from a new position.
     void Pause();
 
@@ -63,5 +63,5 @@ private:
     std::array<std::vector<BYTE>, kBufCount> mBufs;
     int mBufIdx = 0;
     double mStartTimeSec = 0;
-    bool mAudioPreroll = false;
+    double mAudioPreroll = 0;
 };

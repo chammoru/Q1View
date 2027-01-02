@@ -125,7 +125,7 @@ void AudioPlayer::Close()
     mOpenedPath.clear();
 }
 
-void AudioPlayer::Play(double startTimeSec, bool audioPreroll)
+void AudioPlayer::Play(double startTimeSec, double audioPreroll)
 {
     if (!mHasAudio)
         return;

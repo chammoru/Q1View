@@ -47,7 +47,7 @@ public:
 	long ordinalAt(double seconds) const;
 	// Media Foundation audio clock. Negative while the track has not begun.
 	double audioSeconds(double seconds) const;
-	bool hasAudioPreroll() const { return audioPreroll; }
+	double audioPrerollSeconds() const { return audioPreroll; }
 private:
 	void openOrdinary(const std::wstring& path, long count);
 	void openSupplementary(const std::wstring& path, long count);
@@ -65,7 +65,7 @@ private:
 	bool constantRate = false;
 	double lastMilliseconds = 0; // how long the last frame stays
 	double audioShift = 0;
-	bool audioPreroll = false;
+	double audioPreroll = 0;
 	bool supplementary = false;
 	long captureCount = 0;
 	// Only read() changes these, so the thread that owns the capture. indexed() may be called from any thread.

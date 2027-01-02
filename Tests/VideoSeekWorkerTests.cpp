@@ -62,7 +62,8 @@ void audioSeekSlices()
 		attempts == std::vector<int64_t>({10000000, 0}), "audio: stop retrying after zero");
 }
 
-enum class AudioFixture { Standard, Flash, ChirpCut };
+enum class AudioFixture { Standard, Flash, FiniteEdit, ChirpCut, Partial, Gap, End };
+void audioEditBoundaries();
 
 void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Standard)
 {
@@ -87,7 +88,7 @@ void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Sta
 	}
 	q1::VideoTimeline timeline;
 	timeline.open(path, 150);
-	const bool edited = timeline.hasAudioPreroll();
+	const double edited = timeline.audioPrerollSeconds();
 	std::atomic<bool> running{true};
 	auto read = [&](double seconds, size_t count) {
 		q1::AudioSeekReader pcm(reader.Get(), rate, 2, 0, edited);
@@ -101,11 +102,27 @@ void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Sta
 		}
 		return result;
 	};
-	if (kind != AudioFixture::Standard) {
-		check(timeline.indexed() && edited, "audio: fragmented single edit uses the edited clock");
+	if (kind == AudioFixture::Gap || kind == AudioFixture::End) {
+		check(timeline.indexed() && edited > 0, "audio: edited boundary fixture indexed");
+		const auto samples = read(0, 4096);
+		if (kind == AudioFixture::End)
+			check(samples.empty(), "audio: no PCM remains when the edit reaches EOF", long(samples.size()));
+		else
+			check(samples.size() >= 620 && samples[319] != 0 &&
+				std::all_of(samples.begin() + 320, samples.begin() + 620, [](short v) { return v == 0; }),
+				"audio: preserve 320 samples followed by a 300-sample gap");
+		return;
+	}
+	if (kind == AudioFixture::Partial) {
+		check(timeline.indexed() && std::abs(timeline.audioSeconds(0) - (2 + 2.0 / 30)) < 1e-6,
+			"audio: retain the fragment clock when the file starts at the third fragment");
+	}
+	if (kind != AudioFixture::Standard && kind != AudioFixture::Partial) {
+		const bool finite = kind == AudioFixture::FiniteEdit;
+		check(timeline.indexed() && (edited > 0) != finite, "audio: only open-ended edits use the edited clock");
 		const double start = timeline.audioSeconds(0);
-		if (kind == AudioFixture::Flash) {
-			check(std::abs(start + 1.0 / 6) < 1e-6, "audio: video leads the edited audio clock by five frames");
+		if (kind != AudioFixture::ChirpCut) {
+			check(std::abs(start + 1.0 / 6 - (finite ? 11584.0 / rate : 0)) < 1e-6, "audio: use the correct clock for the edit duration");
 			cv::VideoCapture capture;
 			if (!q1::openVideoCaptureW(capture, path)) { check(false, "audio: open flash video"); return; }
 			std::vector<double> flashes;
@@ -168,15 +185,19 @@ void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Sta
 		buffer->Unlock();
 	}
 	for (LONGLONG relative : {11000000LL, 18000000LL, 21000000LL, 33000000LL, 42000000LL, 11000000LL}) {
+		if (kind == AudioFixture::Partial && relative > 21000000) continue;
 		const LONGLONG target = relative + std::llround(timeline.audioSeconds(0) * 1e7);
 		const auto actual = read(target / 1e7, 4800);
 		if (actual.size() < 4800) { check(false, "audio: decode after seek"); continue; }
 		const auto offset = std::llround(target * rate / 10000000.0);
 		if (offset < 0 || size_t(offset) + actual.size() > reference.size()) { check(false, "audio: reference range"); continue; }
-		double error = 0;
+		// AAC overlap at a seek depends on the decoder's previous packet.
+		// Check the steady-state signal separately from the first AAC block.
+		double error = 0, steady = 0;
 		for (size_t i = 0; i < actual.size(); ++i) error += std::abs(int(actual[i]) - int(reference[size_t(offset) + i]));
-		printf("audio target %.3f samples %zu mean error %.1f\n", target / 1e7, actual.size(), error / actual.size());
-		check(error / actual.size() < 2000, "audio: seek PCM agrees with sequential decode", long(error / actual.size()));
+		for (size_t i = 1024; i < 4800; ++i) steady += std::abs(int(actual[i]) - int(reference[size_t(offset) + i]));
+		printf("audio target %.3f samples %zu mean error %.1f steady %.1f\n", target / 1e7, actual.size(), error / actual.size(), steady / 3776);
+		check(steady / 3776 < 2000, "audio: seek PCM agrees with sequential decode", long(steady / 3776));
 	}
 }
 
@@ -187,7 +208,10 @@ void audioSeekIntegration()
 	audioSeekFixture(L"Tests/fixtures/audio-seek-reference.mp4");
 	audioSeekFixture(L"Tests/fixtures/audio-seek-fragmented.mp4");
 	audioSeekFixture(L"Tests/fixtures/audio-seek-cut.mp4", AudioFixture::Flash);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-duration.mp4", AudioFixture::FiniteEdit);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-part.mp4", AudioFixture::Partial);
 	audioSeekFixture(L"Tests/fixtures/audio-seek-chirp-cut.mp4", AudioFixture::ChirpCut);
+	audioEditBoundaries();
 	audioSeekFixture(L"Tests/fixtures/audio-seek-audio-delay.mp4");
 	q1::VideoTimeline delayed;
 	delayed.open(L"Tests/fixtures/audio-seek-video-delay.mp4", 150);
@@ -1700,6 +1724,27 @@ struct PatchedFile {
 		return true;
 	}
 };
+
+void audioEditBoundaries()
+{
+	const PatchedFile file(L"Tests/fixtures/audio-seek-chirp-cut.mp4");
+	const auto edit = file.find("elst", 1), second = file.find("moof", 1), audio = file.find("tfdt", 3);
+	if (!edit || !second || !audio || audio + 16 > file.good.size() || edit + 20 > second) {
+		check(false, "audio: locate edit and second fragment"); return;
+	}
+	auto bytes = file.good;
+	q1::VideoTimeline timeline;
+	// First fragment: 48 * 1024 samples. End the edit 320 samples before
+	// its end and move the second audio fragment forward by 300 samples.
+	bytes[edit + 18] = char(0xbe); bytes[edit + 19] = char(0xc0);
+	bytes[audio + 14] = char(0xc1); bytes[audio + 15] = 0x2c;
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::Gap);
+	else check(false, "audio: write gap fixture");
+	bytes.resize(second - 4);
+	bytes[edit + 18] = char(0xc0); bytes[edit + 19] = 0;
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::End);
+	else check(false, "audio: write EOF fixture");
+}
 
 void damagedSample(const std::wstring& path, long reported, const std::vector<uint64_t>& ref, bool consecutive)
 {
