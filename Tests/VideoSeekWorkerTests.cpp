@@ -216,7 +216,19 @@ void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Sta
 			for (size_t i = 1024; i < 4800; ++i) error += std::abs(int(actual[i]) - int(reference[size_t(at) + i]));
 			if (error < best) { best = error; lag = shift; }
 		}
-		printf("audio target %.3f first %.1f steady %.1f lag %d\n", target / 1e7, first / 1024, best / 3776, lag);
+		// Use the same alignment for every window: a damaged prefix must not
+		// be able to choose a different lag from the rest of the signal.
+		double aligned = 0, worst = 0;
+		for (size_t block = 0; block < 1024; block += 128) {
+			double error = 0;
+			for (size_t i = block; i < block + 128; ++i)
+				error += std::abs(int(actual[i]) - int(reference[size_t(offset + lag) + i]));
+			aligned += error;
+			worst = (std::max)(worst, error / 128);
+		}
+		printf("audio target %.3f first %.3f aligned first %.3f worst 128 %.3f steady %.3f lag %d\n",
+			target / 1e7, first / 1024, aligned / 1024, worst, best / 3776, lag);
+		check(worst < 100, "audio: every first-block window agrees with sequential decode", long(worst));
 		check(std::any_of(actual.begin(), actual.begin() + 1024, [](short v) { return std::abs(v) > 3000; }),
 			"audio: first AAC block contains the signal");
 		check(std::abs(lag) <= 1 && best / 3776 < 100, "audio: seek PCM agrees with sequential decode", lag, long(best / 3776));

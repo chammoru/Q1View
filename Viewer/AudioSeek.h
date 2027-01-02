@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
@@ -82,7 +83,19 @@ public:
         // A seek into the clamped prefix can start at a later fragment.
         // Decode from the beginning when counting the edit's PCM frames.
         const bool prefix = preroll && seconds * rate < preroll + 1024.0;
-        return seekAudioBeforeTarget(prefix ? 0 : target, [&](int64_t position) {
+        LONGLONG start = prefix ? 0 : target;
+        if (start && running) {
+            // The output type is PCM. Check the compressed input instead:
+            // AAC needs the preceding packet for its overlap at the seek.
+            Microsoft::WRL::ComPtr<IMFMediaType> native;
+            GUID subtype{};
+            if (SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &native)) &&
+                SUCCEEDED(native->GetGUID(MF_MT_SUBTYPE, &subtype)) && subtype == MFAudioFormat_AAC) {
+                const LONGLONG warmup = (2048LL * 10000000 + rate - 1) / rate;
+                start = (std::max)(0LL, start - warmup);
+            }
+        }
+        return seekAudioBeforeTarget(start, [&](int64_t position) {
             if (!running) return true;
             PROPVARIANT var = {};
             var.vt = VT_I8;
