@@ -124,7 +124,7 @@ double timescale(FileReader& file, Box parent, const char* type)
 
 // Where the movie timeline starts inside a track, in seconds after the track's first sample: the part its
 // edit list skips (encoder priming) less the empty edit that delays it. Without an edit list, at the first sample.
-double movieStart(FileReader& file, Box root, Box track)
+double movieStart(FileReader& file, Box root, Box track, bool* editedClock = nullptr)
 {
 	Box movie, media, box;
 	unsigned char data[24];
@@ -139,7 +139,14 @@ double movieStart(FileReader& file, Box root, Box track)
 	for (uint32_t i = 0; i < edits && (i + 1ULL) * size + 8 <= box.End() - box.payload; ++i) {
 		if (!file.Read(box.payload + 8 + uint64_t(i) * size, data, size)) break;
 		const int64_t start = wide ? int64_t(ReadBe64(data + 8)) : int32_t(ReadBe32(data + 4));
-		if (start >= 0) return start / scale - delay;
+		if (start >= 0) {
+			// MF timestamps already exclude a single leading trim on fragmented tracks.
+			if (editedClock && edits == 1 && start > 0 && ReadBe32(data + size - 4) == 65536) {
+				*editedClock = true;
+				return 0;
+			}
+			return start / scale - delay;
+		}
 		delay += (wide ? ReadBe64(data) : ReadBe32(data)) / movieScale;
 	}
 	return -delay;
@@ -538,7 +545,8 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 	if (!findBox(file, root, "moov", movie) || !findVideo(file, movie, video)) return;
 	Samples samples;
 	unsigned char data[24];
-	if (findBox(file, movie, "mvex", box)) {
+	const bool fragmented = findBox(file, movie, "mvex", box);
+	if (fragmented) {
 		// FFmpeg shifts a fragmented track by its first edit only. The reported frame count covers
 		// nothing but the samples listed in moov, so those files cannot be positioned beyond them.
 		Box table;
@@ -560,7 +568,7 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 	// The first frame is on the movie timeline after the empty edits and what its edit shows before it.
 	audioShift = double(pts.front() - samples.start) / video.scale;
 	for (size_t i = 0; i < video.empty; ++i) audioShift += double(video.edits[i].duration) / video.movieScale;
-	if (video.sound.size) audioShift += movieStart(file, root, video.sound);
+	if (video.sound.size) audioShift += movieStart(file, root, video.sound, fragmented ? &audioPreroll : nullptr);
 	if (samples.soundStart && findBox(file, video.sound, "mdia", box)) {
 		const double scale = timescale(file, box, "mdhd");
 		if (scale) audioShift -= samples.soundStart / scale;
@@ -595,6 +603,7 @@ void VideoTimeline::openOrdinary(const std::wstring& path, long count)
 	frameTicks = 0;
 	constantRate = false;
 	lastMilliseconds = audioShift = 0;
+	audioPreroll = false;
 	if (count <= 1 || count > 4000000) return;
 	FileReader file(path);
 	Box root, movie, track, media, handler, table, timing, offset, edit, audio;
