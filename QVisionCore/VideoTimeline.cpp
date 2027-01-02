@@ -84,19 +84,23 @@ std::vector<std::pair<int64_t, long>> syncTimes(FileReader& file, Box table, con
 
 // FFmpeg does not land on an HEVC sync sample that a 'sync' sample group marks as an
 // open-GOP key sample (Apple writes these) for a request before that sample's time or,
-// with B-frames, just after it. A table that cannot be walked to its end counts as marked, and so does a
-// group description that ends before its grouping type: only a file known to have no such group uses the range.
-bool hasSyncGroup(FileReader& file, Box table)
+// with B-frames, just after it. An unreadable table or group type disables the leading-frame range
+// but is not evidence for adjusting the anchor.
+enum class SyncGroup { Absent, Marked, Unknown };
+
+SyncGroup syncGroup(FileReader& file, Box table)
 {
 	for (auto p = table.payload; p < table.End();) {
 		Box child;
 		unsigned char header[8];
-		if (!ReadBox(file, p, table.End(), child)) return true;
-		if (child.type == FourCC('s','g','p','d') && (!payload(file, child, header, 8) ||
-			ReadBe32(header + 4) == FourCC('s','y','n','c'))) return true;
+		if (!ReadBox(file, p, table.End(), child)) return SyncGroup::Unknown;
+		if (child.type == FourCC('s','g','p','d')) {
+			if (!payload(file, child, header, 8)) return SyncGroup::Unknown;
+			if (ReadBe32(header + 4) == FourCC('s','y','n','c')) return SyncGroup::Marked;
+		}
 		p = child.End();
 	}
-	return false;
+	return SyncGroup::Absent;
 }
 
 // OpenCV 4.14 FFmpeg seek subtracts 16 frames before av_seek_frame.
@@ -261,7 +265,7 @@ struct Samples {
 	int64_t start = 0; // where the first edit begins, on the clock of pts
 	int64_t stay = 0; // how long the last frame stays
 	int64_t audioStart = 0; // first audio tfdt, in audio ticks
-	bool openKeys = false; // sync samples that FFmpeg does not always land on, see hasSyncGroup()
+	bool openKeys = false; // sync samples that FFmpeg does not always land on, see syncGroup()
 };
 
 // Collects the samples of one track from the moof boxes of a fragmented file.
@@ -581,7 +585,7 @@ void VideoTimeline::openSupplementary(const std::wstring& path, long count)
 	frameTicks = double(pts[1] - pts[0]);
 	// The leads follow the rules of openOrdinary(). They are measured in decode time here, so they need no
 	// even decode rate, and they include the start delay of a file without an edit list.
-	const bool useLeads = pts.front() >= samples.start && !samples.openKeys && !hasSyncGroup(file, video.table);
+	const bool useLeads = pts.front() >= samples.start && !samples.openKeys && syncGroup(file, video.table) == SyncGroup::Absent;
 	// The first frame can always be reached, even when the edit starts between two sync samples.
 	if (sync.empty() || sync.front().first != pts.front()) sync.insert(sync.begin(), {pts.front(), 0});
 	for (const auto& sample : sync) {
@@ -604,6 +608,7 @@ void VideoTimeline::openOrdinary(const std::wstring& path, long count)
 	syncLeads.clear();
 	frameTicks = 0;
 	constantRate = false;
+	markedSync = false;
 	lastMilliseconds = audioShift = 0;
 	audioPreroll = 0;
 	if (count <= 1 || count > 4000000) return;
@@ -681,8 +686,10 @@ void VideoTimeline::openOrdinary(const std::wstring& path, long count)
 	// Leading frames are counted only where a direct seek is known to follow them. A first
 	// presentation time below zero, possible without an edit list, makes every request earlier.
 	const int64_t step = pts[1] - pts[0];
-	const bool useLeads = constantRate && evenDecode && decodeStep == step && pts.front() >= 0 &&
-		!hasSyncGroup(file, table);
+	const bool regular = constantRate && evenDecode && decodeStep == step && pts.front() >= 0;
+	const auto group = regular ? syncGroup(file, table) : SyncGroup::Unknown;
+	const bool useLeads = group == SyncGroup::Absent;
+	markedSync = group == SyncGroup::Marked && offset.size;
 	size_t k = 0;
 	for (long i = 0; i < count && k < sync.size(); ++i) {
 		if (pts[i] == sync[k].first) {
@@ -729,8 +736,11 @@ long VideoTimeline::nextAnchor(long& sync, long index, double fps) const
 		const long lead = exactRate ? syncLeads[sync] : (std::min)(0L, syncLeads[sync]);
 		if (constantRate && key && distance > 0 && distance <= seekPreroll && distance >= seekPreroll - lead) return -1;
 		const double keyFrame = constantRate ? double(key) : std::ceil(milliseconds[key] * fps / 1000);
-		const double candidate = keyFrame + seekPreroll + 1;
-		// set() has already consumed the first 17 samples at this anchor.
+		// With a marked CRA, even a request one frame past the sync time
+		// can select the preceding GOP. Do not overshoot a +17 target.
+		const int extra = markedSync && exactRate ? 1 : 0;
+		if (key && extra && distance == seekPreroll + 1) return -1;
+		const double candidate = keyFrame + seekPreroll + 1 + extra;
 		if (key && (distance <= seekPreroll || candidate > last)) continue;
 		return key ? static_cast<long>(candidate) : 0;
 	}
