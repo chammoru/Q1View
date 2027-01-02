@@ -2002,6 +2002,34 @@ void realFile(const std::wstring& path, long expected, bool supplementary = fals
 	}
 	seekStartMatchesRead(timeline, times, cap.get(cv::CAP_PROP_FPS));
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
+	if (name == L"mkv-vfr.mkv") {
+		// Interrupt a walk after the decoder has advanced, then seek again
+		// on the same capture. A cancelled walk must not refute the index.
+		const long before = cap.grabs;
+		cv::Mat frame;
+		check(!timeline.read(cap, frame, 29, [&] { return cap.grabs >= before + 5; }) &&
+			cap.grabs == before + 5 && timeline.indexed(), "MKV: cancel during the walk without losing the index");
+		check(timeline.read(cap, frame, 29) && hashOf(frame) == ref[29] &&
+			cap.grab() && cap.retrieve(frame) && hashOf(frame) == ref[30],
+			"MKV: restart after cancellation and cross the rate change");
+		ShiftedCapture shifted;
+		cv::VideoCapture plain;
+		if (!q1::openVideoCaptureW(shifted, path) || !q1::openVideoCaptureW(plain, path)) {
+			check(false, "MKV: open fallback captures"); return;
+		}
+		q1::VideoTimeline rejected;
+		rejected.open(path, reported);
+		check(rejected.read(shifted, frame, 1) && hashOf(frame) == ref[1], "MKV: confirm the original clock");
+		shifted.from = 3000;
+		shifted.shift = 0.25;
+		cv::Mat usual;
+		check(rejected.read(shifted, frame, 80) && !rejected.indexed() && !rejected.startUnknown() &&
+			q1::readVideoFrameAt(plain, usual, 80) && hashOf(frame) == hashOf(usual),
+			"MKV: reject a changed clock and fall back to the ordinary seek");
+		check(rejected.read(shifted, frame, 84) && !rejected.indexed() &&
+			q1::readVideoFrameAt(plain, usual, 84) && hashOf(frame) == hashOf(usual),
+			"MKV: later seeks keep using the unindexed path");
+	}
 	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
 	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
 	if (name == L"cfr-open-gop-sync.mp4") {
@@ -2081,6 +2109,26 @@ void realFile(const std::wstring& path, long expected, bool supplementary = fals
 
 void supplementaryFiles()
 {
+	q1::VideoTimeline ambiguous;
+	ambiguous.open(L"Tests/fixtures/unindexed-vfr.mkv", 90);
+	check(!ambiguous.indexed(), "MKV: repeated presentation times cannot verify frame ordinals");
+	const PatchedFile file(L"Tests/fixtures/mkv-vfr.mkv");
+	const auto first = file.find("\xa3\x48\xf4\x81");
+	if (!first || first + 6 >= file.good.size()) { check(false, "MKV: locate first block"); return; }
+	for (const auto& change : {std::pair<size_t, char>{1, 0}, {2, 0}, {3, char(0x82)}, {5, 1}, {6, char(0x82)}, {6, 0}}) {
+		auto bytes = file.good;
+		bytes[first + change.first] = change.second;
+		check(file.open(bytes, ambiguous, 120) && !ambiguous.indexed(),
+			"MKV: reject invalid size, track, start time, lacing or missing key", long(change.first));
+	}
+	auto truncated = file.good;
+	truncated.pop_back();
+	check(file.open(truncated, ambiguous, 120) && !ambiguous.indexed(), "MKV: reject a truncated segment");
+	realFile(L"Tests/fixtures/mkv-vfr.mkv", 120, true);
+	q1::VideoTimeline mkv;
+	mkv.open(L"Tests/fixtures/mkv-vfr.mkv", 180);
+	sameTime(mkv.seconds(30), 3, "MKV: the first 30 frames span three seconds");
+	sameTime(mkv.seconds(120), 6.000333333, "MKV: include the last frame's default duration");
 	const struct { const wchar_t* name; long frames; } fixtures[] = {
 		{L"frag-cfr.mp4", 90}, {L"frag-vfr-audio.mp4", 90}, {L"frag-vfr-short.mp4", 90}, {L"frag-vfr-sidx.mp4", 90},
 		{L"frag-vfr-gap.mp4", 66},

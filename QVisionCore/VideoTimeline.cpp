@@ -1,5 +1,6 @@
 #include "QCvUtil.h"
 #include "Mp4Boxes.h"
+#include "MkvTimeline.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -537,6 +538,17 @@ void VideoTimeline::open(const std::wstring& path, long count)
 	rejected = false;
 	openOrdinary(path, count);
 	if (milliseconds.empty()) openSupplementary(path, count);
+	if (milliseconds.empty()) {
+		FileReader file(path);
+		mkv::Index index(file);
+		if (index.read()) {
+			milliseconds = std::move(index.times);
+			syncOrdinals = std::move(index.keys);
+			syncLeads.assign(syncOrdinals.size(), 0);
+			lastMilliseconds = index.lastMs();
+			supplementary = true;
+		}
+	}
 	captureCount = count;
 }
 
