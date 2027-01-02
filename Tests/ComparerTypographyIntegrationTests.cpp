@@ -1451,6 +1451,24 @@ int RunComparerTypographyTests() {
 				differs=differs || fabs(cached[0]-direct)>0.001;
 			}
 			Check(differs,"the cached LPIPS score of an unverified ordinal belongs to another frame");
+			wchar_t mkv[MAX_PATH];
+			Check(GetFullPathNameW(L"Tests\\fixtures\\mkv-vfr.mkv",MAX_PATH,mkv,nullptr) &&
+				doc->OpenMultiFiles({mkv,indexed}),"open indexed MKV against indexed MP4");
+			WaitForAnalysis(doc,60000);
+			for (int index : {80,84,88}) {
+				doc->SetScenes(index);
+				const auto limit=GetTickCount64()+5000;
+				while (doc->HasPendingSeek() && GetTickCount64()<limit) Pump(10);
+				WaitForAnalysis(doc,30000);
+				double cached[QPLANES]{};
+				Check(!doc->HasPendingSeek() && doc->mPane[0].curFrameID==index && doc->mPane[1].curFrameID==index &&
+					doc->mPane[0].ordinalKnown && doc->mPane[1].ordinalKnown &&
+					doc->mFileScanThread->copyMetrics(index,2,cached,1),"indexed MKV seek has a verified ordinal and a cached LPIPS score");
+				const double direct=LpipsEngine::getInstance().distance(doc->mPane[0].rgbBuf,doc->mPane[1].rgbBuf,doc->mW,doc->mH,ROUNDUP_DWORD(doc->mW)*3);
+				CString expected; expected.Format(_T("%s %.4f"),CString(CA2W(qmetric_info_table[2].name)).GetString(),cached[0]);
+				Check(std::isfinite(direct) && fabs(cached[0]-direct)<0.0001 && doc->mPairResults[0].full==expected,
+					"indexed MKV cached and displayed LPIPS match the displayed pixels");
+			}
 			doc->SelectMetric(0); doc->OpenMultiFiles({first,second}); WaitForAnalysis(doc);
 		}
 		{

@@ -5,7 +5,7 @@
 #include <cstring>
 #include <vector>
 
-namespace q1::mkv {
+namespace q1 { namespace mkv {
 
 // Read only EBML headers and the first four bytes of each video block.
 // Unknown sizes, lacing and ambiguous presentation order stay unindexed.
@@ -152,4 +152,4 @@ public:
 		return times.size() > 1;
 	}
 };
-}
+}}
