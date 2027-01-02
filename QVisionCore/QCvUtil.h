@@ -63,6 +63,7 @@ private:
 	std::vector<long> joints; // first frame of every later edit of an edit list
 	double frameTicks = 0; // ticks per frame at a constant rate
 	bool constantRate = false;
+	bool markedSync = false; // ordinary CFR with an explicit sync sample group
 	double lastMilliseconds = 0; // how long the last frame stays
 	double audioShift = 0;
 	double audioPreroll = 0;

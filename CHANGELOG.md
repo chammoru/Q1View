@@ -8,6 +8,8 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ### Fixed
 
+- Windows Viewer and Comparator: reduce seek delays in constant-rate HEVC videos with open GOPs and sync sample groups.
+
 - Viewer: keep audio aligned after seeking in fragmented MP4 videos.
 
 - Windows Comparator: fix incorrect pixels and possible memory corruption when resizing RAW sources whose width is not a multiple of four.

@@ -1486,12 +1486,13 @@ long indexPlan(const IndexSpec& spec, long index, double rate = 1, q1::VideoTime
 	cv::Mat frame;
 	if (!timeline.indexed() || !timeline.read(cap, frame, index) || idOf(frame) != index || cap.sets != 1) return -1;
 	const long start = timeline.seekStart(cap, index);
-	check(cap.hint == (start == 0 ? 0 : index - start > 16 ? start + 17 : index), "index-only file: seekStart() names the sync frame of the seek", index, start);
+	const long anchor = start + 17 + (spec.syncGroup && spec.editList && rate == 1 ? 1 : 0);
+	check(cap.hint == (start == 0 ? 0 : (std::min)(index, anchor)), "index-only file: seekStart() names the sync frame of the seek", index, start);
 	return long(cap.hint);
 }
 
-// Where the leading-frame range must not be used, the plan is the old one: up to +15 the walk from
-// the previous sync sample's anchor (48 + 17 = 65 for sync frame 96), and the direct seek at +16.
+// Without a leading-frame shortcut, walk from the previous sync sample's anchor through +15.
+// Explicit sync groups use +18 instead of +17 on the regular, exact-rate path.
 void indexPlans()
 {
 	const IndexSpec base; // 30 fps, sync frames 0, 48 and 96, two leading frames each
@@ -1538,8 +1539,13 @@ void indexPlans()
 	torn.strayTail = true;
 	cut.cutGroup = true;
 	check(indexPlan(rolled, 110) == 110, "index-only file: another sample group keeps the range", indexPlan(rolled, 110));
-	check(indexPlan(marked, 110) == 65 && indexPlan(marked, 112) == 112,
+	check(indexPlan(marked, 110) == 66 && indexPlan(marked, 112) == 112,
 		"index-only file: a 'sync' sample group gives up the range", indexPlan(marked, 110), indexPlan(marked, 112));
+	check(indexPlan(marked, 113) == 113 && indexPlan(marked, 114) == 114 && indexPlan(marked, 115) == 114,
+		"index-only file: delay the marked anchor without overshooting +17");
+	check(indexPlan(marked, 115, 1.01) == 113, "index-only file: keep the old anchor for a drifting rate");
+	check(indexPlan(marked, 115, 1, &reopened) == 114 && indexPlan(closed, 115, 1, &reopened) == 113,
+		"index-only file: reopening clears the marked anchor");
 	check(indexPlan(torn, 110) == 65 && indexPlan(torn, 112) == 112,
 		"index-only file: an unreadable end of the sample table gives up the range", indexPlan(torn, 110), indexPlan(torn, 112));
 	check(indexPlan(cut, 110) == 65 && indexPlan(cut, 112) == 112,
@@ -1998,6 +2004,17 @@ void realFile(const std::wstring& path, long expected, bool supplementary = fals
 	if (name == L"cfr-gop.mp4") cancelCfrWalk(path, timeline, ref);
 	if (name == L"cfr-23976-gop48.mp4") cfrHintRounding(path, timeline, ref);
 	if (name == L"cfr-open-gop48.mp4") openGopLead(path, timeline, ref);
+	if (name == L"cfr-open-gop-sync.mp4") {
+		for (long index : {76, 77, 78, 79, 120, 137, 138, 139}) {
+			HintCapture probe;
+			if (!q1::openVideoCaptureW(probe, path)) { check(false, "open marked HEVC"); return; }
+			const long hint = index == 120 ? 78 : (std::min)(index, index < 120 ? 78L : 138L);
+			cv::Mat frame;
+			check(timeline.read(probe, frame, index) && hashOf(frame) == ref[index] &&
+				probe.sets == 1 && probe.hint == hint && probe.grabs == index - hint + 1,
+				"marked HEVC: exact frame and one bounded walk", index, long(probe.hint));
+		}
+	}
 	if (name == L"frag-cfr.mp4") openGopLead(path, timeline, ref, 48, 24, 2);
 	if (name == L"edit-two.mp4") lostBetweenEdits(path, reported, ref);
 	if (name == L"frag-vfr-short.mp4") {
@@ -2121,6 +2138,7 @@ int wmain(int argc, wchar_t** argv)
 		const struct { const wchar_t* name; long frames; } fixtures[] = {
 			{L"audio-first-vfr.mp4", 20}, {L"cfr-gop.mp4", 150}, {L"cfr-23976-gop48.mp4", 264},
 			{L"cfr-open-gop48.mp4", 144},
+			{L"cfr-open-gop-sync.mp4", 180},
 			// Composition offsets below zero in a version-0 table, as QuickTime writes them.
 			{L"cfr-negative-offsets.mp4", 120},
 			{L"seek-vfr.mp4", 90}, {L"seek-vfr-reverse.mp4", 90},
