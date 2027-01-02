@@ -963,7 +963,7 @@ void CViewerView::SetPlayTimer(CViewerDoc* pDoc)
 	if (mPlaybackClock.timeline)
 		startSec = mPlaybackClock.timeline->audioSeconds(mPlaybackClock.startSeconds);
 	if (audioReady)
-		mAudioPlayer.Play(startSec);
+		mAudioPlayer.Play(startSec, mPlaybackClock.timeline ? mPlaybackClock.timeline->audioPrerollSeconds() : 0);
 }
 
 LRESULT CViewerView::OnAutoplayVideo(WPARAM wParam, LPARAM lParam)

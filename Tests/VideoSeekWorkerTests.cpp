@@ -1,5 +1,14 @@
 #include "PlaybackClock.h"
 #include "VideoSeekWorker.h"
+#include "../Viewer/AudioSeek.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -35,6 +44,217 @@ void check(bool ok, const char* what, long a = 0, long b = 0)
 	if (ok) { ++passed; return; }
 	++failed;
 	printf("FAIL: %s (%ld, %ld)\n", what, a, b);
+}
+
+void audioSeekSlices()
+{
+	using q1::audioSeekSlice;
+	check(audioSeekSlice(10000000, 0, 48000, 1024).skipFrames == 1024, "audio: discard an early buffer");
+	check(audioSeekSlice(10000000, 9990000, 48000, 1024).skipFrames == 48, "audio: trim to sample boundary");
+	check(audioSeekSlice(10000001, 10000000, 48000, 1024).skipFrames == 1, "audio: round up partial sample");
+	check(audioSeekSlice(10000000, 10100000, 48000, 1024).silenceFrames == 480, "audio: preserve delayed stream gap");
+	check(audioSeekSlice(0, 0, 44100, 1024).skipFrames == 0, "audio: do not trim aligned sample");
+	std::vector<int64_t> attempts;
+	check(q1::seekAudioBeforeTarget(45000000, [&](int64_t pos) { attempts.push_back(pos); return pos <= 35000000; }) &&
+		attempts == std::vector<int64_t>({45000000, 35000000}), "audio: retry from an earlier position");
+	attempts.clear();
+	check(!q1::seekAudioBeforeTarget(10000000, [&](int64_t pos) { attempts.push_back(pos); return false; }) &&
+		attempts == std::vector<int64_t>({10000000, 0}), "audio: stop retrying after zero");
+}
+
+enum class AudioFixture { Standard, Flash, FiniteEdit, ChirpCut, OffsetCut, MultiCut, Partial, PartialNoB, Gap, End };
+void audioEditBoundaries();
+
+void audioSeekFixture(const wchar_t* path, AudioFixture kind = AudioFixture::Standard)
+{
+	wprintf(L"Audio fixture: %ls\n", path);
+	using Microsoft::WRL::ComPtr;
+	ComPtr<IMFSourceReader> reader;
+	if (FAILED(MFCreateSourceReaderFromURL(path, nullptr, &reader))) { check(false, "audio: open fixture"); return; }
+	reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+	reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+	ComPtr<IMFMediaType> type;
+	if (FAILED(MFCreateMediaType(&type))) { check(false, "audio: create type"); return; }
+	type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+	type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+	if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, type.Get()))) { check(false, "audio: configure PCM"); return; }
+	ComPtr<IMFMediaType> output;
+	reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &output);
+	UINT32 rate = 0, channels = 0, bits = 0;
+	if (!output || FAILED(output->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)) ||
+		FAILED(output->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) ||
+		FAILED(output->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) || rate != 48000 || channels != 1 || bits != 16) {
+		check(false, "audio: fixture PCM format"); return;
+	}
+	q1::VideoTimeline timeline;
+	timeline.open(path, 150);
+	const double edited = timeline.audioPrerollSeconds();
+	std::atomic<bool> running{true};
+	auto read = [&](double seconds, size_t count) {
+		q1::AudioSeekReader pcm(reader.Get(), rate, 2, 0, edited);
+		std::vector<short> result;
+		std::vector<BYTE> block;
+		if (!pcm.seek(seconds, running)) return result;
+		while (result.size() < count && pcm.read(block, running)) {
+			const size_t old = result.size();
+			result.resize(old + block.size() / 2);
+			memcpy(result.data() + old, block.data(), block.size());
+		}
+		return result;
+	};
+	if (kind == AudioFixture::Gap || kind == AudioFixture::End) {
+		check(timeline.indexed() && edited > 0, "audio: edited boundary fixture indexed");
+		const auto samples = read(0, 4096);
+		if (kind == AudioFixture::End)
+			check(samples.empty(), "audio: no PCM remains when the edit reaches EOF", long(samples.size()));
+		else
+			check(samples.size() >= 620 && samples[319] != 0 &&
+				std::all_of(samples.begin() + 320, samples.begin() + 620, [](short v) { return v == 0; }),
+				"audio: preserve 320 samples followed by a 300-sample gap");
+		return;
+	}
+	if (kind == AudioFixture::PartialNoB) {
+		const double start = timeline.audioSeconds(0);
+		check(timeline.indexed() && std::abs(start - 15688.0 / 15360) < 1e-6, "audio: video starts before the first audio fragment");
+		const auto samples = read(start, 4800);
+		const auto first = read(1.024, 4096);
+		check(samples.size() >= 4800 && first.size() >= 4096 &&
+			std::all_of(samples.begin(), samples.begin() + 127, [](short v) { return v == 0; }) &&
+			std::equal(first.begin(), first.begin() + 4096, samples.begin() + 127),
+			"audio: retry initial EOF and preserve the 127-frame delay", long(samples.size()));
+		return;
+	}
+	if (kind == AudioFixture::Partial) {
+		check(timeline.indexed() && std::abs(timeline.audioSeconds(0) - (2 + 2.0 / 30)) < 1e-6,
+			"audio: retain the fragment clock when the file starts at the third fragment");
+	}
+	if (kind != AudioFixture::Standard && kind != AudioFixture::Partial) {
+		const bool finite = kind == AudioFixture::FiniteEdit;
+		check(timeline.indexed() && (edited > 0) != finite, "audio: only open-ended edits use the edited clock");
+		const double start = timeline.audioSeconds(0);
+		if (kind == AudioFixture::Flash || finite) {
+			check(std::abs(start + 1.0 / 6 - (finite ? 11584.0 / rate : 0)) < 1e-6, "audio: use the correct clock for the edit duration");
+			cv::VideoCapture capture;
+			if (!q1::openVideoCaptureW(capture, path)) { check(false, "audio: open flash video"); return; }
+			std::vector<double> flashes;
+			cv::Mat frame;
+			for (long i = 0; capture.read(frame); ++i)
+				if (frame.at<cv::Vec3b>(0, 0)[0] > 200) flashes.push_back(timeline.seconds(i));
+			check(flashes.size() == 6, "audio: decoded six flashes", long(flashes.size()));
+			if (flashes.size() != 6) return;
+			for (double position : {0., 0.1, 0.2, 0.5, 1.1, 2.5, 0.}) {
+				const auto samples = read(timeline.audioSeconds(position), 48000);
+				const auto pulse = std::find_if(samples.begin(), samples.end(), [](short v) { return std::abs(v) > 3000; });
+				const auto flash = std::lower_bound(flashes.begin(), flashes.end(), position);
+				if (flash == flashes.end()) { check(false, "audio: missing flash"); return; }
+				const double expected = *flash - position;
+				const double actual = (pulse - samples.begin()) / 48000.0;
+				printf("audio: position %.3f pulse %.6f expected %.6f\n", position, actual, expected);
+				check(pulse != samples.end() && std::abs(actual - expected) < 0.002, "audio: pulse matches the flash after the cut");
+			}
+		} else {
+			// Use the fixture's edit minus the first tfdt, not the clamped MF timestamps.
+			const size_t cut = kind == AudioFixture::MultiCut ? 0xd140 :
+				kind == AudioFixture::OffsetCut ? 0x6d40 - 4800 : 0x6d40;
+			check(std::llround(edited * rate) == cut, "audio: only the remaining trim is decoded");
+			std::vector<short> raw;
+			while (raw.size() < cut + 4800) {
+				DWORD flags = 0; ComPtr<IMFSample> sample;
+				if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, nullptr, &sample)) || !sample) break;
+				ComPtr<IMFMediaBuffer> buffer; BYTE* bytes = nullptr; DWORD length = 0;
+				if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&bytes, nullptr, &length))) break;
+				const auto old = raw.size();
+				raw.resize(old + length / 2);
+				memcpy(raw.data() + old, bytes, length);
+				buffer->Unlock();
+			}
+			const auto fromZero = read(0, 48000);
+			check(raw.size() >= cut + 4800 && fromZero.size() >= 4800 &&
+				std::equal(fromZero.begin(), fromZero.begin() + 4800, raw.begin() + cut),
+				"audio: PCM starts at the edit and remains continuous across the boundary");
+			const size_t tail = 1024 - cut % 1024;
+			const auto boundary = read(double(tail) / rate, 4800);
+			check(fromZero.size() >= tail + 4800 && boundary.size() >= 4800 &&
+				std::equal(boundary.begin(), boundary.begin() + 4800, fromZero.begin() + tail),
+				"audio: the last clamped packet contributes exactly its valid tail");
+			const auto middle = read(0.005, 4800);
+			check(middle.size() >= 4800 && fromZero.size() >= 5040 &&
+				std::equal(middle.begin(), middle.begin() + 4800, fromZero.begin() + 240),
+				"audio: seek inside the last clamped packet");
+		}
+		return;
+	}
+	std::vector<short> reference;
+	for (;;) {
+		DWORD flags = 0; LONGLONG ts = 0; ComPtr<IMFSample> sample;
+		if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, &ts, &sample)) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) break;
+		if (!sample) continue;
+		ComPtr<IMFMediaBuffer> buffer; BYTE* bytes = nullptr; DWORD length = 0;
+		if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&bytes, nullptr, &length))) { check(false, "audio: decode reference"); return; }
+		if (ts < 0 || ts > 100000000) { buffer->Unlock(); check(false, "audio: fixture timestamp range"); return; }
+		const auto position = static_cast<size_t>(std::llround(ts * rate / 10000000.0));
+		reference.resize((std::max)(reference.size(), position + length / 2), 0);
+		memcpy(reference.data() + position, bytes, length);
+		buffer->Unlock();
+	}
+	for (LONGLONG relative : {11000000LL, 18000000LL, 21000000LL, 33000000LL, 42000000LL, 11000000LL}) {
+		if (kind == AudioFixture::Partial && relative > 21000000) continue;
+		const LONGLONG target = relative + std::llround(timeline.audioSeconds(0) * 1e7);
+		const auto actual = read(target / 1e7, 4800);
+		if (actual.size() < 4800) { check(false, "audio: decode after seek"); continue; }
+		const auto offset = std::llround(target * rate / 10000000.0);
+		if (offset < 0 || size_t(offset) + actual.size() > reference.size()) { check(false, "audio: reference range"); continue; }
+		// AAC overlap at a seek depends on the decoder's previous packet.
+		// Check the steady-state signal separately from the first AAC block.
+		double first = 0, best = 1e30;
+		int lag = 0;
+		for (size_t i = 0; i < 1024; ++i) first += std::abs(int(actual[i]) - int(reference[size_t(offset) + i]));
+		for (int shift = -480; shift <= 480; ++shift) {
+			const auto at = offset + shift;
+			if (at < 0 || size_t(at) + 4800 > reference.size()) continue;
+			double error = 0;
+			for (size_t i = 1024; i < 4800; ++i) error += std::abs(int(actual[i]) - int(reference[size_t(at) + i]));
+			if (error < best) { best = error; lag = shift; }
+		}
+		// Use the same alignment for every window: a damaged prefix must not
+		// be able to choose a different lag from the rest of the signal.
+		double aligned = 0, worst = 0;
+		for (size_t block = 0; block < 1024; block += 128) {
+			double error = 0;
+			for (size_t i = block; i < block + 128; ++i)
+				error += std::abs(int(actual[i]) - int(reference[size_t(offset + lag) + i]));
+			aligned += error;
+			worst = (std::max)(worst, error / 128);
+		}
+		printf("audio target %.3f first %.3f aligned first %.3f worst 128 %.3f steady %.3f lag %d\n",
+			target / 1e7, first / 1024, aligned / 1024, worst, best / 3776, lag);
+		check(worst < 100, "audio: every first-block window agrees with sequential decode", long(worst));
+		check(std::any_of(actual.begin(), actual.begin() + 1024, [](short v) { return std::abs(v) > 3000; }),
+			"audio: first AAC block contains the signal");
+		check(std::abs(lag) <= 1 && best / 3776 < 100, "audio: seek PCM agrees with sequential decode", lag, long(best / 3776));
+	}
+}
+
+void audioSeekIntegration()
+{
+	const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+	if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) { check(false, "audio: Media Foundation startup"); if (SUCCEEDED(com)) CoUninitialize(); return; }
+	audioSeekFixture(L"Tests/fixtures/audio-seek-reference.mp4");
+	audioSeekFixture(L"Tests/fixtures/audio-seek-fragmented.mp4");
+	audioSeekFixture(L"Tests/fixtures/audio-seek-cut.mp4", AudioFixture::Flash);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-duration.mp4", AudioFixture::FiniteEdit);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-part.mp4", AudioFixture::Partial);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-part-no-b.mp4", AudioFixture::PartialNoB);
+	audioSeekFixture(L"Tests/fixtures/audio-seek-chirp-cut.mp4", AudioFixture::ChirpCut);
+	audioEditBoundaries();
+	audioSeekFixture(L"Tests/fixtures/audio-seek-audio-delay.mp4");
+	q1::VideoTimeline delayed;
+	delayed.open(L"Tests/fixtures/audio-seek-video-delay.mp4", 150);
+	check(delayed.indexed() && std::abs(delayed.audioSeconds(0) - 0.5) < 1e-6, "audio: delayed video maps to the audio timeline");
+	if (delayed.indexed())
+		audioSeekFixture(L"Tests/fixtures/audio-seek-video-delay.mp4");
+	MFShutdown();
+	if (SUCCEEDED(com)) CoUninitialize();
 }
 [[noreturn]] void hang(const char* where)
 {
@@ -1540,6 +1760,42 @@ struct PatchedFile {
 	}
 };
 
+void audioEditBoundaries()
+{
+	const PatchedFile file(L"Tests/fixtures/audio-seek-chirp-cut.mp4");
+	const auto edit = file.find("elst", 1), second = file.find("moof", 1), audio = file.find("tfdt", 3);
+	if (!edit || !second || !audio || audio + 16 > file.good.size() || edit + 20 > second) {
+		check(false, "audio: locate edit and second fragment"); return;
+	}
+	auto bytes = file.good;
+	q1::VideoTimeline timeline;
+	// Move every audio fragment forward by 100 ms without changing its PCM.
+	for (int n = 1; const auto at = file.find("tfdt", n); n += 2) {
+		if (at + 16 > bytes.size()) { check(false, "audio: tfdt range"); return; }
+		unsigned ticks = 0;
+		for (size_t i = 12; i < 16; ++i) ticks = ticks * 256 + static_cast<unsigned char>(bytes[at + i]);
+		ticks += 4800;
+		for (size_t i = 16; i > 12; --i) { bytes[at + i - 1] = char(ticks); ticks >>= 8; }
+	}
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::OffsetCut);
+	else check(false, "audio: write offset fixture");
+	bytes = file.good;
+	bytes[edit + 18] = char(0xd1);
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::MultiCut);
+	else check(false, "audio: write multi-fragment fixture");
+	bytes = file.good;
+	// First fragment: 48 * 1024 samples. End the edit 320 samples before
+	// its end and move the second audio fragment forward by 300 samples.
+	bytes[edit + 18] = char(0xbe); bytes[edit + 19] = char(0xc0);
+	bytes[audio + 14] = char(0xc1); bytes[audio + 15] = 0x2c;
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::Gap);
+	else check(false, "audio: write gap fixture");
+	bytes.resize(second - 4);
+	bytes[edit + 18] = char(0xc0); bytes[edit + 19] = 0;
+	if (file.open(bytes, timeline, 150)) audioSeekFixture(file.copy.c_str(), AudioFixture::End);
+	else check(false, "audio: write EOF fixture");
+}
+
 void damagedSample(const std::wstring& path, long reported, const std::vector<uint64_t>& ref, bool consecutive)
 {
 	const PatchedFile file(path);
@@ -1829,6 +2085,7 @@ void supplementaryFiles()
 int wmain(int argc, wchar_t** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
+	if (argc == 2 && std::wstring(argv[1]) == L"--audio-only") { audioSeekSlices(); audioSeekIntegration(); return failed ? 1 : 0; }
 	const auto start = Clock::now();
 	auto elapsed = [&] { return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count(); };
 	absolute();
@@ -1838,6 +2095,7 @@ int wmain(int argc, wchar_t** argv)
 	relativeCoalescing();
 	walkLimits();
 	headerTimes();
+	audioSeekSlices();
 	evenSchedule();
 	if (failed) return 1;
 	absoluteDuringWalk();
@@ -1851,6 +2109,7 @@ int wmain(int argc, wchar_t** argv)
 	printf("scenario checks=%d in %lld ms, schedule explorer 200 seeds x 400 ops in %lld ms\n", scenarioChecks, scenarioMs, elapsed() - scenarioMs);
 	indexPlans();
 	if (argc == 1) {
+		audioSeekIntegration();
 		// Run from the repository root. Never silently skip missing fixtures.
 		longBacklog();
 		absoluteDuringBacklog();

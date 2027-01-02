@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "AudioPlayer.h"
+#include "AudioSeek.h"
 #include <mfapi.h>
 
 #pragma comment(lib, "mfplat.lib")
@@ -124,28 +125,15 @@ void AudioPlayer::Close()
     mOpenedPath.clear();
 }
 
-bool AudioPlayer::SeekReader(double timeSec)
-{
-    PROPVARIANT var = {};
-    var.vt = VT_I8;
-    var.hVal.QuadPart = static_cast<LONGLONG>(timeSec * 1e7); // 100-ns units
-    HRESULT hr = mReader->SetCurrentPosition(GUID_NULL, var);
-    return SUCCEEDED(hr);
-}
-
-void AudioPlayer::Play(double startTimeSec)
+void AudioPlayer::Play(double startTimeSec, double audioPreroll)
 {
     if (!mHasAudio)
         return;
 
-    Pause(); // stop any existing feed thread and drain the voice
-
-    if (mSourceVoice)
-        mSourceVoice->FlushSourceBuffers();
-
-    mSilenceSec = startTimeSec < 0.0 ? -startTimeSec : 0.0;
-    if (!SeekReader(startTimeSec + mSilenceSec))
-        return;
+    Pause();
+    mSourceVoice->FlushSourceBuffers();
+    mStartTimeSec = startTimeSec;
+    mAudioPreroll = audioPreroll;
 
     mBufIdx      = 0;
     mFeedRunning = true;
@@ -169,6 +157,12 @@ void AudioPlayer::Pause()
 void AudioPlayer::FeedLoop()
 {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    q1::AudioSeekReader pcm(mReader.Get(), mWfx.nSamplesPerSec, mWfx.nBlockAlign,
+        mWfx.wBitsPerSample == 8 ? 0x80 : 0, mAudioPreroll);
+    if (!pcm.seek(mStartTimeSec, mFeedRunning)) {
+        CoUninitialize();
+        return;
+    }
 
     while (mFeedRunning) {
         // Throttle: wait until XAudio2 has consumed at least one buffer.
@@ -182,46 +176,11 @@ void AudioPlayer::FeedLoop()
             Sleep(1);
         }
 
-        // Queue silence in pieces like any other buffer, so Pause() stays prompt.
-        if (mSilenceSec > 0.0) {
-            const double seconds = mSilenceSec < 0.1 ? mSilenceSec : 0.1;
-            mSilenceSec -= seconds;
-            auto& slot = mBufs[mBufIdx % kBufCount];
-            slot.assign(static_cast<size_t>(seconds * mWfx.nSamplesPerSec) * mWfx.nBlockAlign,
-                mWfx.wBitsPerSample == 8 ? 0x80 : 0);
-            if (slot.empty())
-                continue;
-            XAUDIO2_BUFFER xb = {};
-            xb.AudioBytes = static_cast<UINT32>(slot.size());
-            xb.pAudioData = slot.data();
-            mSourceVoice->SubmitSourceBuffer(&xb);
-            mBufIdx = (mBufIdx + 1) % kBufCount;
-            continue;
-        }
-
-        DWORD flags = 0;
-        ComPtr<IMFSample> pSample;
-        HRESULT hr = mReader->ReadSample(
-            MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
-            nullptr, &flags, nullptr, &pSample);
-
-        if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) || !pSample)
+        auto& slot = mBufs[mBufIdx];
+        if (!pcm.read(slot, mFeedRunning) || !mFeedRunning)
             break;
-
-        ComPtr<IMFMediaBuffer> pBuf;
-        pSample->ConvertToContiguousBuffer(&pBuf);
-        BYTE* pData = nullptr;
-        DWORD cbLen = 0;
-        pBuf->Lock(&pData, nullptr, &cbLen);
-
-        auto& slot = mBufs[mBufIdx % kBufCount];
-        if (slot.size() < cbLen)
-            slot.resize(cbLen);
-        memcpy(slot.data(), pData, cbLen);
-        pBuf->Unlock();
-
         XAUDIO2_BUFFER xb = {};
-        xb.AudioBytes = cbLen;
+        xb.AudioBytes = static_cast<UINT32>(slot.size());
         xb.pAudioData = slot.data();
         mSourceVoice->SubmitSourceBuffer(&xb);
         mBufIdx = (mBufIdx + 1) % kBufCount;

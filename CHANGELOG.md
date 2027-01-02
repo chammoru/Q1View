@@ -8,6 +8,8 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ### Fixed
 
+- Viewer: keep audio aligned after seeking in fragmented MP4 videos.
+
 - Windows Comparator: fix incorrect pixels and possible memory corruption when resizing RAW sources whose width is not a multiple of four.
 
 - Windows Viewer and Comparator: improve frame seeking in fragmented MP4 files and videos with edit lists, and align Viewer audio when the video track starts late.
