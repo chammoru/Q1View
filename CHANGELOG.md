@@ -8,6 +8,8 @@ All notable changes to Q1View are documented here. Releases follow [semantic ver
 
 ### Fixed
 
+- Windows Viewer and Comparator: use presentation timestamps for more accurate seeking in video-only AVC Matroska files with unique, increasing frame times.
+
 - Windows Viewer and Comparator: reduce seek delays in constant-rate HEVC videos with open GOPs and sync sample groups.
 
 - Viewer: keep audio aligned after seeking in fragmented MP4 videos.

@@ -2081,6 +2081,26 @@ void realFile(const std::wstring& path, long expected, bool supplementary = fals
 
 void supplementaryFiles()
 {
+	q1::VideoTimeline ambiguous;
+	ambiguous.open(L"Tests/fixtures/unindexed-vfr.mkv", 90);
+	check(!ambiguous.indexed(), "MKV: repeated presentation times cannot verify frame ordinals");
+	const PatchedFile file(L"Tests/fixtures/mkv-vfr.mkv");
+	const auto first = file.find("\xa3\x48\xf4\x81");
+	if (!first || first + 6 >= file.good.size()) { check(false, "MKV: locate first block"); return; }
+	for (const auto& change : {std::pair<size_t, char>{1, 0}, {2, 0}, {3, char(0x82)}, {5, 1}, {6, char(0x82)}, {6, 0}}) {
+		auto bytes = file.good;
+		bytes[first + change.first] = change.second;
+		check(file.open(bytes, ambiguous, 120) && !ambiguous.indexed(),
+			"MKV: reject invalid size, track, start time, lacing or missing key", long(change.first));
+	}
+	auto truncated = file.good;
+	truncated.pop_back();
+	check(file.open(truncated, ambiguous, 120) && !ambiguous.indexed(), "MKV: reject a truncated segment");
+	realFile(L"Tests/fixtures/mkv-vfr.mkv", 120, true);
+	q1::VideoTimeline mkv;
+	mkv.open(L"Tests/fixtures/mkv-vfr.mkv", 180);
+	sameTime(mkv.seconds(30), 3, "MKV: the first 30 frames span three seconds");
+	sameTime(mkv.seconds(120), 6.000333333, "MKV: include the last frame's default duration");
 	const struct { const wchar_t* name; long frames; } fixtures[] = {
 		{L"frag-cfr.mp4", 90}, {L"frag-vfr-audio.mp4", 90}, {L"frag-vfr-short.mp4", 90}, {L"frag-vfr-sidx.mp4", 90},
 		{L"frag-vfr-gap.mp4", 66},
